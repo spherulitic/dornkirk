@@ -1,19 +1,21 @@
 """Built-in pairing strategies and the single request dispatch entry point.
 
 Manual pairing numbers supplied boards sequentially from 1 in tuple order.
-Seeded random pairing requires an explicit integer seed and uses only a local
-``random.Random`` instance, canonicalizing input order before shuffling.
+Seeded random pairing requires an explicit integer seed and uses only the
+documented SplitMix64 stream in ``dornkirk.pairing._prng`` (seed reduced modulo
+``2**64``), canonicalizing input order before Fisher-Yates shuffling, bye
+selection, and board orientation.
 Round-robin pairing uses circle scheduling: an even field supports ``n - 1``
 rounds, an odd field supports ``n`` rounds with one rotating bye, and a zero
 field supports no round and returns an explicit failure. Unsupported round
 numbers fail rather than repeating opponents or returning partial draws.
 """
 
-import random
 from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Protocol
 
+from dornkirk.pairing._prng import SplitMix64
 from dornkirk.pairing.diagnostics import DiagnosticCode, diagnostic
 from dornkirk.pairing.models import (
     ManualOptions,
@@ -125,19 +127,20 @@ class _SeededRandomStrategy:
             (player for player in request.players if bool(player.eligible)),
             key=_player_sort_key,
         )
-        rng = random.Random(request.seed)
+        rng = SplitMix64(request.seed)
         working = list(eligible)
         rng.shuffle(working)
 
         bye_ids: tuple[str, ...] = ()
         if len(working) % 2 == 1:
-            bye_ids = (working.pop().player_id,)
+            bye_index = rng.random_below(len(working))
+            bye_ids = (working.pop(bye_index).player_id,)
 
         boards: list[ResultBoard] = []
         for index in range(0, len(working), 2):
             player_1 = working[index]
             player_2 = working[index + 1]
-            first_player_id = player_1.player_id if rng.randrange(2) == 0 else player_2.player_id
+            first_player_id = player_1.player_id if rng.random_below(2) == 0 else player_2.player_id
             boards.append(
                 ResultBoard(
                     number=len(boards) + 1,

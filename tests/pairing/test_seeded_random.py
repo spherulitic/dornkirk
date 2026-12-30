@@ -9,6 +9,7 @@ from dornkirk.pairing import (
     PairingRequest,
     PairingResult,
     PlayerHistory,
+    ResultBoard,
     RoundRobinOptions,
     RulesetRef,
     SeededRandomOptions,
@@ -77,6 +78,50 @@ def test_seeded_random_is_reproducible_for_same_request_and_seed() -> None:
     assert isinstance(first, PairingResult)
     assert first == second
     assert validate_pairing(request, first) == ()
+
+
+def test_seeded_random_known_answer_regression_odd_field() -> None:
+    request = _request(_players(5), seed=2026)
+    outcome = pair(request)
+    assert isinstance(outcome, PairingResult)
+    assert outcome == PairingResult(
+        boards=(
+            ResultBoard(number=1, players=("p5", "p3"), first_player_id="p3"),
+            ResultBoard(number=2, players=("p2", "p4"), first_player_id="p2"),
+        ),
+        byes=("p1",),
+        unpaired_players=(),
+        diagnostics=(),
+    )
+
+
+def test_seeded_random_known_answer_regression_even_field() -> None:
+    request = _request(_players(6), seed=2026)
+    outcome = pair(request)
+    assert isinstance(outcome, PairingResult)
+    assert outcome == PairingResult(
+        boards=(
+            ResultBoard(number=1, players=("p1", "p6"), first_player_id="p1"),
+            ResultBoard(number=2, players=("p5", "p2"), first_player_id="p5"),
+            ResultBoard(number=3, players=("p3", "p4"), first_player_id="p4"),
+        ),
+        byes=(),
+        unpaired_players=(),
+        diagnostics=(),
+    )
+
+
+def test_seeded_random_seed_is_reduced_modulo_64_bits_with_negative_seeds() -> None:
+    players = _players(5)
+    base = pair(_request(players, seed=123456789))
+    assert isinstance(base, PairingResult)
+    assert pair(_request(players, seed=123456789 + 2**64)) == base
+    assert pair(_request(players, seed=123456789 - 2**64)) == base
+
+    huge = 10**40 + 7
+    assert pair(_request(players, seed=huge)) == pair(_request(players, seed=huge % 2**64))
+    assert pair(_request(players, seed=-1)) == pair(_request(players, seed=2**64 - 1))
+    assert pair(_request(players, seed=-12345)) == pair(_request(players, seed=2**64 - 12345))
 
 
 def test_seeded_random_different_seeds_can_change_draw() -> None:
