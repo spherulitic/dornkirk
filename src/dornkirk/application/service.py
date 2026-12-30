@@ -1,8 +1,15 @@
 """Application operations and queries for one opened tournament."""
 
+import hashlib
 from collections.abc import Sequence
 
 from dornkirk.application.audit import AuditDetails, AuditEntry, AuditValue, RequestContext
+from dornkirk.application.pairing import (
+    PairingOptions,
+    build_pairing_request,
+    generate_pairing,
+    translate_pairing_result,
+)
 from dornkirk.application.protocols import Clock, IdGenerator, SystemClock, Uuid4IdGenerator
 from dornkirk.application.repository import TournamentRepository
 from dornkirk.domain import (
@@ -14,6 +21,7 @@ from dornkirk.domain import (
     DivisionNotFoundError,
     GameOutcome,
     InvalidValueError,
+    PairingProvenance,
     Player,
     PlayerDetails,
     PlayerId,
@@ -29,6 +37,7 @@ from dornkirk.domain import (
     TournamentNotInProgressError,
     TournamentStatus,
 )
+from dornkirk.pairing import StrategyRef, serialize_request
 from dornkirk.rules import DivisionStandings, calculate_standings
 
 
@@ -388,6 +397,73 @@ class TournamentService:
             _round_transition_details(before_round, after_round, division_id, round_number)
         )
         return self._commit(current, updated, "round.draft.replace", context, details)
+
+    def pair_round(
+        self,
+        division_id: DivisionId,
+        round_number: int,
+        strategy: StrategyRef,
+        options: PairingOptions,
+        *,
+        context: RequestContext,
+        seed: int | None = None,
+    ) -> Tournament:
+        """Generate, validate, and persist a draft pairing with provenance."""
+        current = self._repository.get()
+        if current.status is not TournamentStatus.IN_PROGRESS:
+            raise TournamentNotInProgressError("pair a round", current.status.value)
+        division = self._find_division(current, division_id)
+        before_round = self._require_round(current, division_id, round_number)
+        if before_round.status is not RoundStatus.DRAFT:
+            raise RoundStateError("pair a round", before_round.number, before_round.status.value)
+
+        request = build_pairing_request(
+            current,
+            division,
+            before_round,
+            strategy=strategy,
+            options=options,
+            seed=seed,
+        )
+        result = generate_pairing(request)
+        input_snapshot = serialize_request(request)
+        boards, standalone_outcomes = translate_pairing_result(
+            result,
+            division=division,
+            default_bye_spread=current.default_bye_spread,
+        )
+        provenance = PairingProvenance(
+            ruleset=current.ruleset,
+            strategy_identifier=strategy.identifier,
+            strategy_version=strategy.version,
+            input_snapshot=input_snapshot,
+            seed=seed,
+        )
+        updated = current.set_paired_draft_round(
+            division_id,
+            round_number,
+            boards,
+            standalone_outcomes,
+            provenance,
+        )
+        after_round = self._require_round(updated, division_id, round_number)
+        details = list(
+            _round_transition_details(before_round, after_round, division_id, round_number)
+        )
+        details.extend(
+            (
+                ("strategy_identifier", strategy.identifier),
+                ("strategy_version", strategy.version),
+                ("ruleset_identifier", current.ruleset.identifier),
+                ("ruleset_version", current.ruleset.version),
+                ("seed", seed),
+                (
+                    "input_snapshot_sha256",
+                    hashlib.sha256(input_snapshot.encode("utf-8")).hexdigest(),
+                ),
+            )
+        )
+        return self._commit(current, updated, "round.pair", context, tuple(details))
 
     def add_draft_board(
         self,
