@@ -16,28 +16,31 @@ behavior.
 - **Changes are explicit and attributable.** Every successful mutation records who or
   what requested it, which operation ran, and what changed.
 - **Rules and draws are reproducible.** The `wespa 0.1` profile is pure and versioned.
-  Future pairing draws will retain their input snapshot, ruleset version, strategy version,
-  and random seed.
+  Accepted pairing draws retain their canonical input snapshot, ruleset identity, strategy
+  identifier/version, and optional seed as round provenance.
 
 ## Package layout
 
 | Area | Status | Responsibility |
 |---|---|---|
 | `domain` | Implemented | Immutable tournament, division, player, round, board, and outcome models; typed identifiers, errors, roster and lifecycle rules, derived round status, event-day rules, repairs, conversions, withdrawals/re-entry, and completion/reopen. No I/O. |
-| `application` | Implemented | Per-tournament setup, round, result, correction, and event-day operations and queries; attribution and audit records; clock/ID protocols; repository contract with an in-memory implementation. Uses `rules` to answer standings queries. |
+| `application` | Implemented | Per-tournament setup, round, pairing, result, correction, and event-day operations and queries; attribution and audit records; clock/ID protocols; repository contract with an in-memory implementation. Uses `rules` to answer standings queries and `pairing` to project, validate, and persist draft pairings. |
 | `rules` | Implemented | Pure, versioned scoring profiles and derived division standings. Imports only `domain`; no I/O. Currently registers `wespa 0.1`. |
 | `storage` | Implemented | One-file SQLite repository at schema version 3, transactional migrations, audit persistence, constraint enforcement, and optimistic version checks. |
-| `pairing` | Planned | Pure pairing strategies and validation through a frozen request/result contract. |
+| `pairing` | Implemented | Self-contained pure pairing contracts, shared validation, canonical request serialization, and baseline manual, seeded-random, and round-robin strategies. Imports only the standard library and its own package. |
 | `reports` | Planned | Deterministic pairing sheets, standings, and printable or machine-readable artifacts. |
 | `simulation` | Planned | Deterministic tournament lab/event simulation built on application operations without a model provider. |
 | `assistant` | Planned | LLM provider integration that turns natural language into application queries or proposed operations. |
 | `tui` | Planned | The first interactive Textual front end. |
 
-The future `pairing` module will be self-contained. It will use its own frozen request and
-result types and have no dependencies on the domain model, storage, application layer, LLM,
-or user interface. The application layer will translate current tournament state into a
-pairing request and validate the returned result before applying it. No pairing strategy is
-implemented yet, and no operation re-pairs players automatically.
+The `pairing` package is self-contained. It uses its own frozen request/result types and
+diagnostics and has no dependency on the domain model, rules, storage, application layer,
+LLM, or user interface. The application layer translates current tournament state into a
+frozen `PairingRequest`, invokes the single `pair` dispatch entry point, independently
+validates the accepted `PairingResult` with the shared validator, and translates it back
+into domain boards and standalone byes. Baseline manual, seeded-random, and round-robin
+strategies are implemented; the WESPA Swiss pairing algorithm is not, and no operation
+re-pairs players automatically after withdrawals, corrections, or other event-day changes.
 
 ## Dependency direction
 
@@ -46,18 +49,23 @@ tui / assistant (planned)
           |
           v
      application ---> rules ---> domain
-          ^                        ^
-          |                        |
-       storage --------------------+
+       |  |                        ^
+       |  +-----------> pairing    |
+       |             (self-contained)
+       |
+       +-----------> storage ------+
 ```
 
 - `domain` imports no other Dornkirk package.
 - `rules` imports only `domain` to derive standings from immutable tournament snapshots
   through registered ruleset profiles.
-- `application` imports `domain` and `rules` (it calls `calculate_standings` for standings
-  queries) and defines the repository protocol it needs.
+- `pairing` imports only the standard library and its own package; it has no dependency on
+  `domain`, `rules`, `application`, `storage`, storage files, or any front end.
+- `application` imports `domain`, `rules` (it calls `calculate_standings` for standings
+  queries and pairing request projection), and `pairing` (request/result contracts,
+  serialization, dispatch, and validation), and defines the repository protocol it needs.
 - `storage` imports `application` and `domain` types to implement that protocol. Domain,
-  rules, and application code never import storage.
+  rules, pairing, and application code never import storage.
 - Future front ends and adapters reach tournament state through application operations
   and queries rather than through SQLite.
 
@@ -69,7 +77,8 @@ rounds, or derived standings; queries never increment versions or write audit en
 
 The service covers setup (`create_tournament`, `reconfigure_tournament`, division/player
 operations), lifecycle (`start_tournament`, `complete_tournament`, `reopen_tournament`),
-round planning and execution (`create_round`, draft board/standalone edits, `start_round`),
+round planning and execution (`create_round`, draft board/standalone edits, `pair_round`,
+`start_round`),
 result entry and corrections (`record_game_result`, `record_no_show`,
 `correct_game_result`, `correct_bye_forfeit_spread`,
 `correct_standalone_outcome_spread`), event-day operations (`repair_round`,
@@ -98,6 +107,55 @@ tournaments, divisions, and players; display numbers remain separate, division-l
 labels. When a caller omits a display number on add or move, the service chooses the lowest
 free positive number in the target division. Rounds and boards use division-local round
 numbers and round-local board numbers, with standalone outcomes keyed by round and player.
+
+### Pairing projection, validation, and provenance
+
+`pair_round(division_id, round_number, strategy, options, *, context, seed=None)` is the
+uniform public operation for existing draft rounds in an in-progress tournament. It
+refuses setup/completed tournaments, missing divisions or rounds, and started/completed
+rounds with existing typed errors, and it never creates a round. Manual, seeded-random, and
+round-robin pairings use the same call site. Application-facing `ManualOptions` and
+`ManualBoard` use domain `PlayerId` values and are translated to the pairing package's
+opaque string IDs at the boundary; `SeededRandomOptions`, `RoundRobinOptions`, `StrategyRef`,
+and the `MANUAL_STRATEGY` / `SEEDED_RANDOM_STRATEGY` / `ROUND_ROBIN_STRATEGY` constants are
+exported from `dornkirk.application`.
+
+The request projection uses the current immutable tournament snapshot and ruleset identity
+and includes:
+
+- division identity and target round number;
+- every division player with display number and `eligible=True` only when active
+  (`withdrawn` players remain present with `eligible=False`);
+- standings from the tournament's registered rules profile (`wespa 0.1` today):
+  rank, half-point units, spread, games, wins/draws/losses, and bye/forfeit counts;
+- neutral history from started/completed rounds only: prior board opponents and explicit
+  first/second-player orientation counts. All draft rounds, including the target round and
+  any existing draft plan being replaced, are excluded from standings and history.
+
+The operation invokes the pairing package's `pair` dispatch, then independently validates
+the returned result with `validate_pairing` to defend against an invalid strategy result.
+An invalid request, unsupported strategy or version, option mismatch, missing/invalid seed,
+manual draw failure, or invalid result raises `PairingError` carrying structured
+`Diagnostic` records (stable `DiagnosticCode`, message, and context mapping). Nothing is
+persisted on failure: the draft plan, state version, provenance, and audit history remain
+unchanged.
+
+An accepted draw is translated back to domain `Board` entries in board order with explicit
+first-player orientation and to standalone `StandaloneOutcome(kind=bye)` entries using the
+tournament's configured `default_bye_spread`; the pairing module does not choose spreads.
+Ineligible/unpaired players are not added to the round. The plan and `PairingProvenance`
+(ruleset identity, strategy identifier/version, seed when supplied, and the exact canonical
+request text from `serialize_request`) are attached atomically by the domain
+`set_paired_draft_round` transition, producing one state-version increment and one
+`round.pair` audit entry. Audit details include strategy/ruleset identifiers and versions,
+the seed value or `None` when absent, and a deterministic SHA-256 digest of the canonical
+request snapshot; the snapshot itself lives only on `Round.pairing_provenance`.
+
+A successful `pair_round` replaces any existing draft plan and provenance. Direct manual
+draft edits (whole-round replacement or granular board/standalone edits) clear provenance;
+starting rounds, recording results/corrections/repairs, withdrawals/reinstatement, and
+tournament lifecycle operations preserve it. The process is deterministic and reproducible
+for a given snapshot, strategy, options, and seed.
 
 E6 will add previewing, stored proposals, confirmation policy, and schemas generated for
 LLM tools and other clients on top of these operations.
@@ -144,7 +202,10 @@ started or completed.
 The event-day model is built on immutable snapshots and explicit operations:
 
 - **Draft editing** replaces whole plans or edits boards, orientation, and standalone
-  outcomes; board outcomes are forbidden in drafts.
+  outcomes; board outcomes are forbidden in drafts. Drafts may also be generated through
+  explicit `pair_round` calls with recorded provenance; manual draft edits clear that
+  provenance. No operation automatically re-pairs players after withdrawals, corrections,
+  or other event-day changes.
 - **Pairing immutability** starts when a round is started. Draft editing is refused, and
   only result entry, corrections, explicit repair, make-up replacement, disqualification
   conversion, and withdrawal/reinstatement can change round data.
@@ -216,7 +277,9 @@ Schema version 3 contains:
   from started rounds even when a started round has zero participants, and optional
   pairing provenance (`ruleset_identifier`, `ruleset_version`, `strategy_identifier`,
   `strategy_version`, nullable integer `seed`, and `input_snapshot`) constrained so all
-  provenance fields are present and non-empty together, or all are null;
+  provenance fields are present and non-empty together, or all are null; `pair_round`
+  persists this provenance with the draft plan, manual draft edits clear it, and
+  lifecycle/result/event-day operations preserve it;
 - `round_participants`: frozen participant snapshot keyed by `(division_id, round_number,
   player_id)` with foreign keys to the round and to the player in that same division;
 - `boards`: `(division_id, round_number, board_number)` key with `player_1_id`,
@@ -268,7 +331,14 @@ history. A future multi-user service will be the single writer for a tournament 
 - Application tests use the in-memory repository and fake clock/ID generation to verify
   operations, audit records, versioning, failures, stale writes, round planning/results,
   corrections, repairs, make-ups, conversions, withdrawals/re-entry, completion guards, and
-  reopen.
+  reopen. Pairing integration tests verify request projection (standings/history/draft
+  exclusion/withdrawn eligibility), all baseline strategies through `pair_round`, manual
+  and strategy failure diagnostics, invalid result rejection, no-mutation failure atomicity,
+  replacement/default bye spread/provenance clearing and preservation, and typed lifecycle
+  refusals.
+- Pairing tests exercise the self-contained contract, canonical serialization, validator,
+  import boundary, and manual/seeded-random/round-robin strategies without a database or
+  application object.
 - Storage tests use real temporary SQLite files and cover migration rollback, schema
   refusal, version 1 and 2 to 3 migrations, persistence round trips for all round/outcome
   and pairing-provenance data, file copying, constraint and trigger enforcement,
@@ -284,7 +354,15 @@ history. A future multi-user service will be the single writer for a tournament 
   disqualification conversion, completion guard/completed lock/reopen/re-completion, and
   copy/reopen equality of tournament state, audit history, and standings rows. It also
   executes the runnable tournament example and verifies its output and persisted state.
-- Future pairing strategies will be tested with deterministic scenarios and invariant
-  checks. Automated tournaments and simulations will drive the same application operations
-  as interactive clients. Assistant behavior will have a separate evaluation corpus for
+- The E3 acceptance test drives only public production imports against a real SQLite file:
+  it pairs manual, seeded-random, and round-robin rounds including odd-field byes, records
+  results to change standings, checks provenance and audit metadata, demonstrates failed
+  pairing atomicity and replacement/manual-edit provenance behavior, completes and copies
+  the closed database, and verifies identical reopened state, audit history, standings, and
+  provenance. It also executes the runnable pairing example and verifies output, persisted
+  state, usage exit code, and existing-file refusal.
+- Future WESPA Swiss pairing (E5), reports/simulation (E4), UI/LLM work (E6-E8), and
+  interchange (E9) will be tested with deterministic scenarios and invariant checks.
+  Automated tournaments and simulations will drive the same application operations as
+  interactive clients. Assistant behavior will have a separate evaluation corpus for
   interpretation, clarification, and proposed operations.

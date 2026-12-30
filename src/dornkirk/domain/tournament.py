@@ -28,6 +28,7 @@ from dornkirk.domain.round import (
     Board,
     ByeForfeitOutcome,
     GameOutcome,
+    PairingProvenance,
     Round,
     RoundStatus,
     StandaloneOutcome,
@@ -567,6 +568,31 @@ class Tournament:
             standalone_outcomes=tuple(standalone_outcomes),
             participants=None,
             pairing_provenance=None,
+        )
+        self._require_entries_active(division, new_round)
+        return self._with_replaced_round(division_index, round_index, division, new_round)
+
+    def set_paired_draft_round(
+        self,
+        division_id: DivisionId,
+        round_number: int,
+        boards: Sequence[Board],
+        standalone_outcomes: Sequence[StandaloneOutcome],
+        pairing_provenance: PairingProvenance,
+    ) -> "Tournament":
+        """Replace a draft round plan and attach pairing provenance atomically."""
+        self._require_in_progress("pair a round")
+        division_index, round_index, division, round_ = self._locate_round(
+            division_id, round_number
+        )
+        if round_.status is not RoundStatus.DRAFT:
+            raise RoundStateError("pair a round", round_.number, round_.status.value)
+        new_round = Round(
+            number=round_.number,
+            boards=tuple(boards),
+            standalone_outcomes=tuple(standalone_outcomes),
+            participants=None,
+            pairing_provenance=pairing_provenance,
         )
         self._require_entries_active(division, new_round)
         return self._with_replaced_round(division_index, round_index, division, new_round)

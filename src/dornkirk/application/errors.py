@@ -1,5 +1,9 @@
 """Errors raised by application and repository operations."""
 
+from collections.abc import Sequence
+
+from dornkirk.pairing import Diagnostic
+
 
 class ApplicationError(Exception):
     """Base class for errors outside domain validation."""
@@ -36,3 +40,15 @@ class RepositoryInvariantError(ApplicationError):
 
     def __init__(self, message: str) -> None:
         super().__init__(message)
+
+
+class PairingError(ApplicationError):
+    """A pairing request or strategy result was rejected with structured diagnostics."""
+
+    def __init__(self, diagnostics: Sequence[Diagnostic]) -> None:
+        items = tuple(diagnostics)
+        if not items:
+            raise ValueError("PairingError requires at least one diagnostic.")
+        self.diagnostics = items
+        summary = "; ".join(f"{item.code.value}: {item.message}" for item in items)
+        super().__init__(f"Pairing failed: {summary}")
