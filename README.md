@@ -61,9 +61,7 @@ from dornkirk.domain import PlayerDetails, RulesetRef
 from dornkirk.storage import SqliteTournamentRepository
 
 path = Path("/tmp/dornkirk-example.db")
-human = RequestContext(
-    Actor("director", "Tournament Director"), ChangeSource.HUMAN
-)
+human = RequestContext(Actor("director", "Tournament Director"), ChangeSource.HUMAN)
 
 with SqliteTournamentRepository.create_file(path) as repository:
     service = TournamentService(repository)
@@ -75,12 +73,8 @@ with SqliteTournamentRepository.create_file(path) as repository:
     )
     tournament = service.add_division("Open", context=human)
     division_id = tournament.divisions[0].id
-    service.add_player(
-        division_id, PlayerDetails("Alice Example"), context=human
-    )
-    service.add_player(
-        division_id, PlayerDetails("Bob Example"), context=human
-    )
+    service.add_player(division_id, PlayerDetails("Alice Example"), context=human)
+    service.add_player(division_id, PlayerDetails("Bob Example"), context=human)
     started = service.start_tournament(context=human)
     print(started.status, len(service.audit_history()))
 
