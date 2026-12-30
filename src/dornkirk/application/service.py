@@ -14,15 +14,20 @@ from dornkirk.domain import (
     DivisionNotFoundError,
     GameOutcome,
     InvalidValueError,
+    Player,
     PlayerDetails,
     PlayerId,
     PlayerNotFoundError,
     Round,
     RoundNotFoundError,
+    RoundStateError,
+    RoundStatus,
     RulesetRef,
     StandaloneOutcome,
     StandaloneOutcomeKind,
     Tournament,
+    TournamentNotInProgressError,
+    TournamentStatus,
 )
 from dornkirk.rules import DivisionStandings, calculate_standings
 
@@ -282,6 +287,70 @@ class TournamentService:
         updated = current.complete()
         details: AuditDetails = (("status", updated.status.value),)
         return self._commit(current, updated, "tournament.complete", context, details)
+
+    def reopen_tournament(self, *, context: RequestContext) -> Tournament:
+        """Reopen a completed tournament for corrections and event-day workflows."""
+        current = self._repository.get()
+        updated = current.reopen()
+        details: AuditDetails = (
+            ("before_status", current.status.value),
+            ("after_status", updated.status.value),
+        )
+        return self._commit(current, updated, "tournament.reopen", context, details)
+
+    def withdraw_player(
+        self,
+        player_id: PlayerId,
+        *,
+        opponents_get_bye: bool = True,
+        context: RequestContext,
+    ) -> Tournament:
+        """Withdraw a player from unresolved entries, optionally awarding opponent byes."""
+        current = self._repository.get()
+        updated = current.withdraw_player(player_id, opponents_get_bye=opponents_get_bye)
+        before_division = self._find_player_division(current, player_id)
+        after_division = self._find_player_division(updated, player_id)
+        before_player = _find_player(before_division, player_id)
+        after_player = _find_player(after_division, player_id)
+        (
+            affected_rounds,
+            removed_boards,
+            removed_standalone_outcomes,
+            awarded_byes,
+        ) = _withdrawal_changes(before_division, after_division)
+        details: AuditDetails = (
+            ("player_id", str(player_id)),
+            ("division_id", str(before_division.id)),
+            ("before_status", before_player.status.value),
+            ("after_status", after_player.status.value),
+            ("opponents_get_bye", opponents_get_bye),
+            ("affected_rounds", affected_rounds),
+            ("removed_boards", removed_boards),
+            ("removed_standalone_outcomes", removed_standalone_outcomes),
+            ("awarded_byes", awarded_byes),
+        )
+        return self._commit(current, updated, "player.withdraw", context, details)
+
+    def reinstate_player(
+        self,
+        player_id: PlayerId,
+        *,
+        context: RequestContext,
+    ) -> Tournament:
+        """Make a withdrawn player active again for future pairings and repairs."""
+        current = self._repository.get()
+        updated = current.reinstate_player(player_id)
+        before_division = self._find_player_division(current, player_id)
+        after_division = self._find_player_division(updated, player_id)
+        before_player = _find_player(before_division, player_id)
+        after_player = _find_player(after_division, player_id)
+        details: AuditDetails = (
+            ("player_id", str(player_id)),
+            ("division_id", str(before_division.id)),
+            ("before_status", before_player.status.value),
+            ("after_status", after_player.status.value),
+        )
+        return self._commit(current, updated, "player.reinstate", context, details)
 
     def create_round(
         self,
@@ -765,6 +834,117 @@ class TournamentService:
             current, updated, "result.standalone.correct_spread", context, tuple(details)
         )
 
+    def repair_round(
+        self,
+        division_id: DivisionId,
+        round_number: int,
+        boards: Sequence[Board],
+        standalone_outcomes: Sequence[StandaloneOutcome] = (),
+        *,
+        context: RequestContext,
+    ) -> Tournament:
+        """Replace a started or completed round's non-game arrangements."""
+        current = self._repository.get()
+        updated = current.repair_round(division_id, round_number, boards, standalone_outcomes)
+        before_round = self._require_round(current, division_id, round_number)
+        after_round = self._require_round(updated, division_id, round_number)
+        details = tuple(
+            _round_transition_details(before_round, after_round, division_id, round_number)
+        )
+        return self._commit(current, updated, "round.repair", context, details)
+
+    def record_make_up_game(
+        self,
+        division_id: DivisionId,
+        round_number: int,
+        board_number: int,
+        score_1: int,
+        score_2: int,
+        *,
+        context: RequestContext,
+    ) -> Tournament:
+        """Replace a board's bye/forfeit pair with the make-up game between its players."""
+        current = self._repository.get()
+        updated = current.replace_no_show_with_game(
+            division_id, round_number, board_number, score_1, score_2
+        )
+        before_round = self._require_round(current, division_id, round_number)
+        after_round = self._require_round(updated, division_id, round_number)
+        before_board = _find_board(before_round, division_id, round_number, board_number)
+        after_board = _find_board(after_round, division_id, round_number, board_number)
+        details = list(
+            _round_transition_details(before_round, after_round, division_id, round_number)
+        )
+        details.append(("board_number", board_number))
+        details.extend(_board_outcome_details("before", before_board))
+        details.extend(_board_outcome_details("after", after_board))
+        return self._commit(current, updated, "result.make_up.record", context, tuple(details))
+
+    def convert_game_to_bye_forfeit(
+        self,
+        division_id: DivisionId,
+        round_number: int,
+        board_number: int,
+        forfeiting_player_id: PlayerId,
+        *,
+        bye_spread: int | None = None,
+        forfeit_spread: int | None = None,
+        context: RequestContext,
+    ) -> Tournament:
+        """Convert a recorded game to a bye/forfeit pair, preserving board identity."""
+        current = self._repository.get()
+        if current.status is not TournamentStatus.IN_PROGRESS:
+            raise TournamentNotInProgressError(
+                "convert a game to a bye/forfeit result", current.status.value
+            )
+        before_round = self._require_round(current, division_id, round_number)
+        before_board = _find_board(before_round, division_id, round_number, board_number)
+        if before_round.status is RoundStatus.DRAFT:
+            raise RoundStateError(
+                "convert a game to a bye/forfeit result",
+                before_round.number,
+                before_round.status.value,
+            )
+        if not isinstance(before_board.outcome, GameOutcome):
+            raise InvalidValueError(
+                "board_number",
+                f"board {before_board.number} does not contain a recorded game result",
+            )
+        if forfeiting_player_id not in before_board.players:
+            raise InvalidValueError(
+                "forfeiting_player_id", "must be one of the players on the board"
+            )
+        bye_player_id = (
+            before_board.players[1]
+            if before_board.players[0] == forfeiting_player_id
+            else before_board.players[0]
+        )
+        updated = current.replace_game_with_no_show(
+            division_id,
+            round_number,
+            board_number,
+            bye_player_id,
+            bye_spread=bye_spread,
+            forfeit_spread=forfeit_spread,
+        )
+        after_round = self._require_round(updated, division_id, round_number)
+        after_board = _find_board(after_round, division_id, round_number, board_number)
+        details = list(
+            _round_transition_details(before_round, after_round, division_id, round_number)
+        )
+        details.extend(
+            (
+                ("board_number", board_number),
+                ("forfeiting_player_id", str(forfeiting_player_id)),
+                ("bye_player_id", str(bye_player_id)),
+            )
+        )
+        details.extend(_board_outcome_details("before", before_board))
+        details.extend(_board_outcome_details("after", after_board))
+        return self._commit(
+            current, updated, "result.game.convert_to_bye_forfeit", context, tuple(details)
+        )
+
     def get_round(self, division_id: DivisionId, round_number: int) -> Round:
         """Return one round from a division."""
         tournament = self._repository.get()
@@ -894,6 +1074,52 @@ def _participants_value(round_: Round | None) -> tuple[str, ...] | None:
     return tuple(str(player_id) for player_id in round_.participants)
 
 
+def _participants_token(round_: Round) -> str:
+    if round_.participants is None:
+        return "none"
+    return ",".join(str(player_id) for player_id in round_.participants)
+
+
+def _withdrawal_changes(
+    before: Division,
+    after: Division,
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    affected_rounds: list[str] = []
+    removed_boards: list[str] = []
+    removed_standalone_outcomes: list[str] = []
+    awarded_byes: list[str] = []
+    for before_round, after_round in zip(before.rounds, after.rounds, strict=True):
+        if before_round == after_round:
+            continue
+        affected_rounds.append(
+            f"round={before_round.number};"
+            f"before_status={before_round.status.value};"
+            f"after_status={after_round.status.value};"
+            f"before_participants={_participants_token(before_round)};"
+            f"after_participants={_participants_token(after_round)}"
+        )
+        after_boards = {board.number: board for board in after_round.boards}
+        for board in before_round.boards:
+            if after_boards.get(board.number) != board:
+                removed_boards.append(f"round={before_round.number};{_board_token(board)}")
+        after_standalone = set(after_round.standalone_outcomes)
+        for outcome in before_round.standalone_outcomes:
+            if outcome not in after_standalone:
+                removed_standalone_outcomes.append(
+                    f"round={before_round.number};{_standalone_token(outcome)}"
+                )
+        before_standalone = set(before_round.standalone_outcomes)
+        for outcome in after_round.standalone_outcomes:
+            if outcome not in before_standalone:
+                awarded_byes.append(f"round={after_round.number};{_standalone_token(outcome)}")
+    return (
+        tuple(affected_rounds),
+        tuple(removed_boards),
+        tuple(removed_standalone_outcomes),
+        tuple(awarded_byes),
+    )
+
+
 def _round_transition_details(
     before: Round | None,
     after: Round | None,
@@ -958,6 +1184,13 @@ def _board_outcome_details(prefix: str, board: Board) -> list[tuple[str, AuditVa
             None if bye_forfeit is None else bye_forfeit.forfeit_spread,
         ),
     ]
+
+
+def _find_player(division: Division, player_id: PlayerId) -> Player:
+    for player in division.players:
+        if player.id == player_id:
+            return player
+    raise PlayerNotFoundError(player_id)
 
 
 def _find_board(
