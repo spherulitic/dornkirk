@@ -203,6 +203,24 @@ def test_withdrawal_can_leave_opponent_unpaired_for_manual_repair() -> None:
     assert _round(finished, 1).status is RoundStatus.COMPLETED
 
 
+def test_draft_withdrawal_without_opponent_bye_leaves_opponent_out_of_draft() -> None:
+    tournament = _started_tournament(4).create_round(DIV_A)
+    tournament = tournament.set_draft_round(
+        DIV_A,
+        1,
+        (Board(1, (P1, P2)), Board(2, (P3, P4))),
+    )
+
+    withdrawn = tournament.withdraw_player(P1, opponents_get_bye=False)
+
+    round_ = _round(withdrawn, 1)
+    assert round_.boards == (Board(2, (P3, P4)),)
+    assert round_.standalone_outcomes == ()
+    assert round_.status is RoundStatus.DRAFT
+    with pytest.raises(RoundNotReadyError):
+        withdrawn.start_round(DIV_A, 1)
+
+
 def test_reentry_does_not_change_completed_rounds_but_allows_new_pairing() -> None:
     tournament = _started_tournament(4)
     tournament = _create_started_round(tournament, 1, (Board(1, (P1, P2)), Board(2, (P3, P4))))
