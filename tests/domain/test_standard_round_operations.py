@@ -6,12 +6,15 @@ import pytest
 from dornkirk.domain import (
     Board,
     ByeForfeitOutcome,
+    Division,
     DivisionId,
     DuplicateError,
     InvalidValueError,
+    Player,
     PlayerDetails,
     PlayerId,
     PlayerNotActiveError,
+    PlayerStatus,
     Round,
     RoundNotReadyError,
     RoundStateError,
@@ -368,3 +371,32 @@ def test_start_round_reports_missing_active_players_with_readable_identity() -> 
         f"active players without a board or bye/forfeit: #3 Player 3 ({P3}), #4 Player 4 ({P4})",
     )
     assert partial.state_version == tournament.state_version + 1
+
+
+def test_start_round_reports_stale_draft_with_withdrawn_player_wrongly_included() -> None:
+    draft = _started_tournament(4, planned_rounds=1).create_round(DIV_A)
+    draft = draft.add_draft_board(DIV_A, 1, 1, P1, P2)
+    draft = draft.add_draft_standalone_outcome(DIV_A, 1, P3, StandaloneOutcomeKind.BYE)
+
+    # Public withdrawal workflows remove withdrawn players from draft entries, so
+    # simulate a stale draft fixture to exercise start_round's defensive coverage check.
+    division = draft.divisions[0]
+    stale_players = tuple(
+        Player(player.id, player.display_number, player.details, PlayerStatus.WITHDRAWN)
+        if player.id == P3
+        else player
+        for player in division.players
+    )
+    stale_division = Division(division.id, division.name, stale_players, division.rounds)
+    object.__setattr__(draft, "divisions", (stale_division,))
+    version_before = draft.state_version
+
+    with pytest.raises(RoundNotReadyError) as exc_info:
+        draft.start_round(DIV_A, 1)
+
+    assert exc_info.value.round_number == 1
+    assert exc_info.value.reasons == (
+        f"active players without a board or bye/forfeit: #4 Player 4 ({P4})",
+        f"assigned players who are not active: #3 Player 3 ({P3})",
+    )
+    assert draft.state_version == version_before
