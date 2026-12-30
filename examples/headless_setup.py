@@ -25,7 +25,7 @@ def build_example(path: Path) -> int:
         service = TournamentService(repository)
         tournament = service.create_tournament(
             name="Dornkirk Club Championship",
-            ruleset=RulesetRef("wespa", "2026.1"),
+            ruleset=RulesetRef("wespa", "0.1"),
             planned_rounds=6,
             context=HUMAN,
         )

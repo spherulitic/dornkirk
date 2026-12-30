@@ -238,6 +238,7 @@ def test_headless_setup_example_runs_against_the_real_api(tmp_path: Path) -> Non
         history = service.audit_history()
 
     assert tournament.status is TournamentStatus.IN_PROGRESS
+    assert tournament.ruleset == RulesetRef("wespa", "0.1")
     assert [division.name for division in tournament.divisions] == ["Open"]
     assert _names(tournament, "Open") == ["Alice Example", "Bob Example"]
     assert [entry.operation for entry in history] == [
