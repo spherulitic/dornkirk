@@ -7,7 +7,7 @@ from dornkirk.storage.errors import (
     MigrationError,
     UnsupportedSchemaError,
 )
-from dornkirk.storage.migrations import Migration, apply_migrations
+from dornkirk.storage.migrations import MIGRATIONS, Migration, apply_migrations
 
 CUSTOM_MIGRATIONS = (
     Migration(
@@ -92,6 +92,43 @@ def test_failed_migration_rolls_back_ddl_and_is_not_recorded() -> None:
     )
     assert apply_migrations(connection, repaired) == 2
     assert _migration_versions(connection) == [1, 2]
+
+
+def test_failed_v2_migration_rolls_back_schema_changes_and_history() -> None:
+    connection = _connection()
+    assert apply_migrations(connection, MIGRATIONS[:1]) == 1
+    connection.execute("CREATE TABLE rounds (conflict INTEGER)")
+
+    with pytest.raises(MigrationError) as exc_info:
+        apply_migrations(connection, MIGRATIONS)
+
+    assert exc_info.value.version == 2
+    assert _migration_versions(connection) == [1]
+    tournament_columns = {
+        str(row[1]) for row in connection.execute("PRAGMA table_info(tournament)").fetchall()
+    }
+    player_columns = {
+        str(row[1]) for row in connection.execute("PRAGMA table_info(players)").fetchall()
+    }
+    assert "default_bye_spread" not in tournament_columns
+    assert "default_forfeit_spread" not in tournament_columns
+    assert "status" not in player_columns
+    tables = _tables(connection)
+    assert "round_participants" not in tables
+    assert "boards" not in tables
+    assert "board_outcomes" not in tables
+    assert "standalone_outcomes" not in tables
+    assert [row[1] for row in connection.execute("PRAGMA table_info(rounds)").fetchall()] == [
+        "conflict"
+    ]
+
+    connection.execute("DROP TABLE rounds")
+    assert apply_migrations(connection, MIGRATIONS) == 2
+    assert _migration_versions(connection) == [1, 2]
+    tables = _tables(connection)
+    assert {"rounds", "round_participants", "boards", "board_outcomes", "standalone_outcomes"} <= (
+        tables
+    )
 
 
 def test_newer_schema_is_rejected() -> None:
