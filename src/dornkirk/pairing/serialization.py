@@ -1,0 +1,109 @@
+"""Canonical deterministic serialization of pairing requests."""
+
+import json
+from collections.abc import Mapping
+
+from dornkirk.pairing.models import (
+    ManualOptions,
+    PairingOptions,
+    PairingPlayer,
+    PairingRequest,
+    PlayerHistory,
+    RoundRobinOptions,
+    SeededRandomOptions,
+)
+
+type JsonValue = str | int | bool | tuple["JsonValue", ...] | Mapping[str, "JsonValue"] | None
+
+
+def _player_sort_key(player: PairingPlayer) -> tuple[int, str]:
+    return (player.display_number, player.player_id)
+
+
+def _history_to_dict(history: PlayerHistory) -> dict[str, JsonValue]:
+    return {
+        "rank": history.rank,
+        "points_half_units": history.points_half_units,
+        "spread": history.spread,
+        "games": history.games,
+        "wins": history.wins,
+        "draws": history.draws,
+        "losses": history.losses,
+        "byes": history.byes,
+        "forfeits": history.forfeits,
+        "previous_opponents": tuple(sorted(history.previous_opponents)),
+        "first_player_count": history.first_player_count,
+        "second_player_count": history.second_player_count,
+    }
+
+
+def _options_to_dict(options: PairingOptions) -> dict[str, JsonValue]:
+    if isinstance(options, ManualOptions):
+        return {
+            "kind": "manual",
+            "boards": tuple(
+                {
+                    "players": tuple(board.players),
+                    "first_player_id": board.first_player_id,
+                }
+                for board in options.boards
+            ),
+            "byes": tuple(sorted(options.byes)),
+        }
+    if isinstance(options, SeededRandomOptions):
+        return {"kind": "seeded_random"}
+    if isinstance(options, RoundRobinOptions):
+        return {"kind": "round_robin"}
+    raise TypeError(f"Unsupported pairing options type: {type(options).__name__}")
+
+
+def request_to_canonical_dict(request: PairingRequest) -> dict[str, JsonValue]:
+    """Return a canonical JSON-compatible mapping for ``request``.
+
+    Players are ordered by ``(display_number, player_id)``; prior opponents and
+    manual byes are ordered lexicographically by player ID. Manual board order
+    and each manual board's ordered player pair are preserved because they are
+    semantic input, not incidental ordering.
+    """
+
+    ordered_players = sorted(request.players, key=_player_sort_key)
+    return {
+        "ruleset": {
+            "identifier": request.ruleset.identifier,
+            "version": request.ruleset.version,
+        },
+        "division_id": request.division_id,
+        "round_number": request.round_number,
+        "strategy": {
+            "identifier": request.strategy.identifier,
+            "version": request.strategy.version,
+        },
+        "options": _options_to_dict(request.options),
+        "seed": request.seed,
+        "players": tuple(
+            {
+                "player_id": player.player_id,
+                "display_number": player.display_number,
+                "eligible": player.eligible,
+                "history": _history_to_dict(player.history),
+            }
+            for player in ordered_players
+        ),
+    }
+
+
+def serialize_request(request: PairingRequest) -> str:
+    """Serialize a request into canonical deterministic JSON text.
+
+    The output has sorted object keys, compact separators, preserved non-ASCII
+    text, and no insignificant whitespace. It is independent of input tuple,
+    mapping, set, or hash ordering and is suitable for provenance persistence.
+    """
+
+    return json.dumps(
+        request_to_canonical_dict(request),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    )
