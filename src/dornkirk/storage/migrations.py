@@ -280,6 +280,43 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=3,
+        name="round pairing provenance",
+        statements=(
+            "ALTER TABLE rounds ADD COLUMN ruleset_identifier TEXT",
+            "ALTER TABLE rounds ADD COLUMN ruleset_version TEXT",
+            "ALTER TABLE rounds ADD COLUMN strategy_identifier TEXT",
+            "ALTER TABLE rounds ADD COLUMN strategy_version TEXT",
+            "ALTER TABLE rounds ADD COLUMN seed INTEGER",
+            """
+            ALTER TABLE rounds ADD COLUMN input_snapshot TEXT
+                CONSTRAINT rounds_pairing_provenance_all_or_none CHECK (
+                    (
+                        ruleset_identifier IS NULL
+                        AND ruleset_version IS NULL
+                        AND strategy_identifier IS NULL
+                        AND strategy_version IS NULL
+                        AND seed IS NULL
+                        AND input_snapshot IS NULL
+                    )
+                    OR (
+                        ruleset_identifier IS NOT NULL
+                        AND length(trim(ruleset_identifier)) > 0
+                        AND ruleset_version IS NOT NULL
+                        AND length(trim(ruleset_version)) > 0
+                        AND strategy_identifier IS NOT NULL
+                        AND length(trim(strategy_identifier)) > 0
+                        AND strategy_version IS NOT NULL
+                        AND length(trim(strategy_version)) > 0
+                        AND input_snapshot IS NOT NULL
+                        AND length(trim(input_snapshot)) > 0
+                        AND (seed IS NULL OR typeof(seed) = 'integer')
+                    )
+                )
+            """,
+        ),
+    ),
 )
 
 

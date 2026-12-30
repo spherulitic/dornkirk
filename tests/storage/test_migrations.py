@@ -123,12 +123,23 @@ def test_failed_v2_migration_rolls_back_schema_changes_and_history() -> None:
     ]
 
     connection.execute("DROP TABLE rounds")
-    assert apply_migrations(connection, MIGRATIONS) == 2
-    assert _migration_versions(connection) == [1, 2]
+    assert apply_migrations(connection, MIGRATIONS) == 3
+    assert _migration_versions(connection) == [1, 2, 3]
     tables = _tables(connection)
     assert {"rounds", "round_participants", "boards", "board_outcomes", "standalone_outcomes"} <= (
         tables
     )
+    round_columns = {
+        str(row[1]) for row in connection.execute("PRAGMA table_info(rounds)").fetchall()
+    }
+    assert {
+        "ruleset_identifier",
+        "ruleset_version",
+        "strategy_identifier",
+        "strategy_version",
+        "seed",
+        "input_snapshot",
+    } <= round_columns
 
 
 def test_newer_schema_is_rejected() -> None:

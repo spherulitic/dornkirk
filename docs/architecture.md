@@ -12,7 +12,7 @@ behavior.
 - **The engine does not require an LLM.** Domain, application, storage, rules, and future
   simulation tests run without a model provider.
 - **A tournament is a local record.** Each tournament is stored in one SQLite database
-  file (schema version 2) that can be copied, archived, and inspected independently.
+  file (schema version 3) that can be copied, archived, and inspected independently.
 - **Changes are explicit and attributable.** Every successful mutation records who or
   what requested it, which operation ran, and what changed.
 - **Rules and draws are reproducible.** The `wespa 0.1` profile is pure and versioned.
@@ -26,7 +26,7 @@ behavior.
 | `domain` | Implemented | Immutable tournament, division, player, round, board, and outcome models; typed identifiers, errors, roster and lifecycle rules, derived round status, event-day rules, repairs, conversions, withdrawals/re-entry, and completion/reopen. No I/O. |
 | `application` | Implemented | Per-tournament setup, round, result, correction, and event-day operations and queries; attribution and audit records; clock/ID protocols; repository contract with an in-memory implementation. Uses `rules` to answer standings queries. |
 | `rules` | Implemented | Pure, versioned scoring profiles and derived division standings. Imports only `domain`; no I/O. Currently registers `wespa 0.1`. |
-| `storage` | Implemented | One-file SQLite repository at schema version 2, transactional migrations, audit persistence, constraint enforcement, and optimistic version checks. |
+| `storage` | Implemented | One-file SQLite repository at schema version 3, transactional migrations, audit persistence, constraint enforcement, and optimistic version checks. |
 | `pairing` | Planned | Pure pairing strategies and validation through a frozen request/result contract. |
 | `reports` | Planned | Deterministic pairing sheets, standings, and printable or machine-readable artifacts. |
 | `simulation` | Planned | Deterministic tournament lab/event simulation built on application operations without a model provider. |
@@ -198,13 +198,13 @@ display number ascending, then stable player ID as display fallback. Players equ
 points and spread share a standard competition rank (for example `1, 2, 2, 4`); display
 number and player ID only order tied rows. Ratings and prize rankings are not derived.
 
-## SQLite persistence (schema version 2)
+## SQLite persistence (schema version 3)
 
 Each SQLite file holds one tournament, its divisions, roster, rounds, participants, boards,
 outcomes, audit entries, and migration history. The repository applies schema migrations
 transactionally when a file is created or opened.
 
-Schema version 2 contains:
+Schema version 3 contains:
 
 - `tournament`: one singleton row with name, ruleset identifier/version, planned rounds,
   status, state version, and `default_bye_spread` / `default_forfeit_spread` (SQL defaults
@@ -212,8 +212,11 @@ Schema version 2 contains:
 - `divisions`: display order and case-insensitive unique name per tournament;
 - `players`: division membership, per-division unique display number, WESPA ID partial
   unique index, details, and `status` (`active`/`withdrawn`, default `active`);
-- `rounds`: `(division_id, round_number)` key and a `started` flag distinguishing draft
-  from started rounds even when a started round has zero participants;
+- `rounds`: `(division_id, round_number)` key, a `started` flag distinguishing draft
+  from started rounds even when a started round has zero participants, and optional
+  pairing provenance (`ruleset_identifier`, `ruleset_version`, `strategy_identifier`,
+  `strategy_version`, nullable integer `seed`, and `input_snapshot`) constrained so all
+  provenance fields are present and non-empty together, or all are null;
 - `round_participants`: frozen participant snapshot keyed by `(division_id, round_number,
   player_id)` with foreign keys to the round and to the player in that same division;
 - `boards`: `(division_id, round_number, board_number)` key with `player_1_id`,
@@ -231,11 +234,14 @@ outcomes require a started round, a started round with participants cannot rever
 and board bye/forfeit outcomes require the bye player to be on that board.
 
 Migration version 2 is additive from version 1: it adds default spreads, player status,
-and the round/board/outcome tables. Existing version 1 files upgrade on open while keeping
-their tournament state, divisions, players, and audit history; old rows receive default
-spreads `100`/`-100` and `active` status. Each migration runs in its own transaction, so a
-failed migration rolls back both its DDL and its migration-history entry. Opening a file
-made by a newer schema is refused, and non-contiguous migration history is rejected.
+and the round/board/outcome tables. Migration version 3 is additive from version 2: it
+adds the pairing-provenance columns to `rounds`; existing rounds migrate with no
+provenance. Existing version 1 and 2 files upgrade on open while keeping their tournament
+state, divisions, players, rounds, outcomes, and audit history; old rows receive default
+spreads `100`/`-100`, `active` status, and no provenance. Each migration runs in its own
+transaction, so a failed migration rolls back both its DDL and its migration-history
+entry. Opening a file made by a newer schema is refused, and non-contiguous migration
+history is rejected.
 
 Writes use explicit transactions that commit tournament rows and the matching audit entry
 atomically or roll everything back. `validate_save` checks the expected state version, the
@@ -264,9 +270,9 @@ history. A future multi-user service will be the single writer for a tournament 
   corrections, repairs, make-ups, conversions, withdrawals/re-entry, completion guards, and
   reopen.
 - Storage tests use real temporary SQLite files and cover migration rollback, schema
-  refusal, version 1 to 2 migration, persistence round trips for all round/outcome data,
-  file copying, constraint and trigger enforcement, transaction rollback, stale saves, and
-  row-identity preservation.
+  refusal, version 1 and 2 to 3 migrations, persistence round trips for all round/outcome
+  and pairing-provenance data, file copying, constraint and trigger enforcement,
+  transaction rollback, stale saves, and row-identity preservation.
 - The E1 acceptance test drives the public API against a real SQLite file, exercises the
   complete setup workflow including refused changes, copies the closed database, reopens
   it, and compares tournament state and audit history. It also executes the setup example.

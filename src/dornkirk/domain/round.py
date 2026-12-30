@@ -1,10 +1,14 @@
-"""Round, board, and outcome value objects for division play."""
+"""Round, board, outcome, and pairing-provenance value objects for division play."""
 
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import TYPE_CHECKING
 
 from dornkirk.domain.errors import DuplicateError, InvalidValueError
 from dornkirk.domain.ids import PlayerId
+
+if TYPE_CHECKING:
+    from dornkirk.domain.tournament import RulesetRef
 
 
 def _positive_int(value: object, field: str) -> int:
@@ -17,6 +21,15 @@ def _integer(value: object, field: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise InvalidValueError(field, "must be an integer")
     return value
+
+
+def _clean_text(value: object, field: str) -> str:
+    if not isinstance(value, str):
+        raise InvalidValueError(field, "must be a non-empty string")
+    cleaned = value.strip()
+    if not cleaned:
+        raise InvalidValueError(field, "must not be empty")
+    return cleaned
 
 
 class RoundStatus(StrEnum):
@@ -79,6 +92,39 @@ class StandaloneOutcome:
 
 
 @dataclass(frozen=True, slots=True)
+class PairingProvenance:
+    """Immutable record of how a round's pairing plan was generated."""
+
+    ruleset: "RulesetRef"
+    strategy_identifier: str
+    strategy_version: str
+    input_snapshot: str
+    seed: int | None = None
+
+    def __post_init__(self) -> None:
+        from dornkirk.domain.tournament import RulesetRef
+
+        if not isinstance(self.ruleset, RulesetRef):
+            raise InvalidValueError("ruleset", "must be a RulesetRef")
+        object.__setattr__(
+            self,
+            "strategy_identifier",
+            _clean_text(self.strategy_identifier, "strategy_identifier"),
+        )
+        object.__setattr__(
+            self,
+            "strategy_version",
+            _clean_text(self.strategy_version, "strategy_version"),
+        )
+        if not isinstance(self.input_snapshot, str):
+            raise InvalidValueError("input_snapshot", "must be a non-empty string")
+        if not self.input_snapshot.strip():
+            raise InvalidValueError("input_snapshot", "must not be empty")
+        if self.seed is not None:
+            object.__setattr__(self, "seed", _integer(self.seed, "seed"))
+
+
+@dataclass(frozen=True, slots=True)
 class Board:
     """One board in a round, optionally holding its outcome."""
 
@@ -112,9 +158,14 @@ class Round:
     boards: tuple[Board, ...] = ()
     standalone_outcomes: tuple[StandaloneOutcome, ...] = ()
     participants: tuple[PlayerId, ...] | None = None
+    pairing_provenance: PairingProvenance | None = None
 
     def __post_init__(self) -> None:
         number = _positive_int(self.number, "round number")
+        if self.pairing_provenance is not None and not isinstance(
+            self.pairing_provenance, PairingProvenance
+        ):
+            raise InvalidValueError("pairing_provenance", "must be a PairingProvenance or None")
         boards = tuple(sorted(self.boards, key=lambda board: board.number))
         standalone = tuple(
             sorted(self.standalone_outcomes, key=lambda outcome: str(outcome.player_id))

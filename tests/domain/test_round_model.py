@@ -1,3 +1,4 @@
+from dataclasses import FrozenInstanceError
 from uuid import UUID
 
 import pytest
@@ -11,6 +12,7 @@ from dornkirk.domain import (
     GameOutcome,
     InvalidTransitionError,
     InvalidValueError,
+    PairingProvenance,
     Player,
     PlayerDetails,
     PlayerId,
@@ -41,6 +43,13 @@ P5 = PlayerId(UUID(int=15))
 P6 = PlayerId(UUID(int=16))
 PLAYERS = (P1, P2, P3, P4, P5, P6)
 RULESET = RulesetRef("wespa", "0.1")
+PROVENANCE = PairingProvenance(
+    ruleset=RULESET,
+    strategy_identifier="seeded_random",
+    strategy_version="1",
+    input_snapshot='{"options":{"kind":"seeded_random"},"round_number":1,"seed":42}',
+    seed=42,
+)
 
 
 def _new_tournament(planned_rounds: int = 6) -> Tournament:
@@ -82,6 +91,122 @@ def _two_division_tournament() -> Tournament:
 def _round(tournament: Tournament, division_id: DivisionId = DIV_A) -> Round:
     division = next(item for item in tournament.divisions if item.id == division_id)
     return division.rounds[0]
+
+
+def test_pairing_provenance_validates_and_cleans_its_fields() -> None:
+    provenance = PairingProvenance(
+        ruleset=RulesetRef(" wespa ", " 0.1 "),
+        strategy_identifier="  round_robin  ",
+        strategy_version=" 1 ",
+        input_snapshot="  exact canonical text  ",
+        seed=None,
+    )
+
+    assert provenance.ruleset == RULESET
+    assert provenance.strategy_identifier == "round_robin"
+    assert provenance.strategy_version == "1"
+    assert provenance.input_snapshot == "  exact canonical text  "
+    assert provenance.seed is None
+    assert provenance == PairingProvenance(
+        ruleset=RULESET,
+        strategy_identifier="round_robin",
+        strategy_version="1",
+        input_snapshot="  exact canonical text  ",
+        seed=None,
+    )
+    assert provenance != PROVENANCE
+    assert hash(provenance) == hash(
+        PairingProvenance(
+            ruleset=RULESET,
+            strategy_identifier="round_robin",
+            strategy_version="1",
+            input_snapshot="  exact canonical text  ",
+            seed=None,
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("strategy_identifier", ""),
+        ("strategy_identifier", "   "),
+        ("strategy_identifier", 1),
+        ("strategy_version", "\t"),
+        ("strategy_version", None),
+        ("input_snapshot", ""),
+        ("input_snapshot", "  \n "),
+        ("input_snapshot", 123),
+        ("seed", True),
+        ("seed", False),
+        ("seed", "42"),
+        ("seed", 1.5),
+    ],
+)
+def test_pairing_provenance_rejects_invalid_fields(field: str, value: object) -> None:
+    arguments: dict[str, object] = {
+        "ruleset": RULESET,
+        "strategy_identifier": "seeded_random",
+        "strategy_version": "1",
+        "input_snapshot": "{}",
+        "seed": 42,
+    }
+    arguments[field] = value
+
+    with pytest.raises(InvalidValueError, match=field):
+        PairingProvenance(**arguments)  # type: ignore[arg-type]
+
+
+def test_pairing_provenance_rejects_non_ruleset_reference_and_is_immutable() -> None:
+    with pytest.raises(InvalidValueError, match="ruleset"):
+        PairingProvenance(
+            ruleset="wespa 0.1",  # type: ignore[arg-type]
+            strategy_identifier="seeded_random",
+            strategy_version="1",
+            input_snapshot="{}",
+        )
+
+    with pytest.raises(FrozenInstanceError):
+        PROVENANCE.__setattr__("seed", 7)
+    with pytest.raises(FrozenInstanceError):
+        PROVENANCE.__setattr__("input_snapshot", "changed")
+
+
+def test_round_carries_optional_provenance_without_changing_validation_or_status() -> None:
+    board = Board(1, (P1, P2), first_player_id=P1)
+    bye = StandaloneOutcome(P3, StandaloneOutcomeKind.BYE, 100)
+    draft = Round(1, boards=(board,), standalone_outcomes=(bye,), pairing_provenance=PROVENANCE)
+    equivalent = Round(
+        1, boards=(board,), standalone_outcomes=(bye,), pairing_provenance=PROVENANCE
+    )
+    without_provenance = Round(1, boards=(board,), standalone_outcomes=(bye,))
+
+    assert draft == equivalent
+    assert draft != without_provenance
+    assert without_provenance.pairing_provenance is None
+    assert draft.status is RoundStatus.DRAFT
+    assert draft.entry_player_ids == frozenset({P1, P2, P3})
+
+    in_progress = Round(
+        1,
+        boards=(board,),
+        standalone_outcomes=(bye,),
+        participants=(P1, P2, P3),
+        pairing_provenance=PROVENANCE,
+    )
+    completed = Round(
+        1,
+        boards=(Board(1, (P1, P2), outcome=GameOutcome(400, 350)),),
+        standalone_outcomes=(bye,),
+        participants=(P1, P2, P3),
+        pairing_provenance=PROVENANCE,
+    )
+    assert in_progress.status is RoundStatus.IN_PROGRESS
+    assert completed.status is RoundStatus.COMPLETED
+    assert completed.pairing_provenance == PROVENANCE
+
+    with pytest.raises(InvalidValueError, match="pairing_provenance"):
+        Round(1, pairing_provenance="not provenance")  # type: ignore[arg-type]
 
 
 def test_outcome_values_allow_signed_and_equal_scores() -> None:

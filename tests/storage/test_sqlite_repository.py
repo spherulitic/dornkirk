@@ -1,5 +1,6 @@
 import shutil
 import sqlite3
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
@@ -22,6 +23,7 @@ from dornkirk.domain import (
     Division,
     DivisionId,
     GameOutcome,
+    PairingProvenance,
     Player,
     PlayerDetails,
     PlayerId,
@@ -43,12 +45,27 @@ from dornkirk.storage import (
     TournamentStorageError,
     UnsupportedSchemaError,
 )
+from dornkirk.storage.migrations import MIGRATIONS, apply_migrations
 
 NOW = datetime(2026, 1, 15, 9, 30, tzinfo=UTC)
 HUMAN = RequestContext(Actor("director", "Tournament Director"), ChangeSource.HUMAN)
 ASSISTANT = RequestContext(Actor("assistant", "Dornkirk Assistant"), ChangeSource.ASSISTANT)
 AUTOMATED = RequestContext(Actor("simulator", "Tournament Simulator"), ChangeSource.AUTOMATED)
 RULESET = RulesetRef("wespa", "2026.1")
+PROVENANCE = PairingProvenance(
+    ruleset=RULESET,
+    strategy_identifier="seeded_random",
+    strategy_version="1",
+    input_snapshot='{"round_number":1,"seed":42}',
+    seed=42,
+)
+REPLACEMENT_PROVENANCE = PairingProvenance(
+    ruleset=RulesetRef("wespa", "2027.1"),
+    strategy_identifier="round_robin",
+    strategy_version="2",
+    input_snapshot='{"options":{"kind":"round_robin"},"round_number":1}',
+    seed=None,
+)
 
 
 class FixedClock:
@@ -114,6 +131,61 @@ def _new_tournament() -> Tournament:
         name="Spring Open",
         ruleset=RULESET,
         planned_rounds=8,
+    )
+
+
+def _provenance_tournament(provenance: PairingProvenance | None = PROVENANCE) -> Tournament:
+    tournament_id = TournamentId(UUID(int=701))
+    division_id = DivisionId(UUID(int=702))
+    player_ids = tuple(PlayerId(UUID(int=number)) for number in range(711, 715))
+    players = tuple(
+        Player(
+            id=player_id,
+            display_number=number,
+            details=PlayerDetails(f"Player {number}"),
+        )
+        for number, player_id in enumerate(player_ids, start=1)
+    )
+    round_ = Round(
+        number=1,
+        boards=(
+            Board(1, (player_ids[0], player_ids[1])),
+            Board(2, (player_ids[2], player_ids[3])),
+        ),
+        participants=player_ids,
+        pairing_provenance=provenance,
+    )
+    return Tournament(
+        id=tournament_id,
+        name="Provenance Open",
+        ruleset=RULESET,
+        planned_rounds=2,
+        status=TournamentStatus.IN_PROGRESS,
+        state_version=1,
+        divisions=(
+            Division(
+                id=division_id,
+                name="Open",
+                players=players,
+                rounds=(round_,),
+            ),
+        ),
+    )
+
+
+def _with_round_provenance(
+    tournament: Tournament,
+    provenance: PairingProvenance | None,
+    *,
+    state_version: int,
+) -> Tournament:
+    division = tournament.divisions[0]
+    round_ = replace(division.rounds[0], pairing_provenance=provenance)
+    updated_division = replace(division, rounds=(round_,))
+    return replace(
+        tournament,
+        state_version=state_version,
+        divisions=(updated_division,),
     )
 
 
@@ -340,7 +412,7 @@ def test_create_file_contains_the_initial_schema(tmp_path: Path) -> None:
         "board_outcomes",
         "standalone_outcomes",
     } <= tables
-    assert [row[0] for row in versions] == [1, 2]
+    assert [row[0] for row in versions] == [1, 2, 3]
 
 
 def test_duplicate_creation_is_rejected_without_changing_the_file(tmp_path: Path) -> None:
@@ -505,7 +577,7 @@ def test_open_rejects_a_newer_schema(tmp_path: Path) -> None:
         connection.execute(
             """
             INSERT INTO schema_migrations (version, name, applied_at)
-            VALUES (3, 'future schema', '2026-01-15T09:30:00+00:00')
+            VALUES (4, 'future schema', '2026-01-15T09:30:00+00:00')
             """
         )
         connection.commit()
@@ -515,8 +587,8 @@ def test_open_rejects_a_newer_schema(tmp_path: Path) -> None:
     with pytest.raises(UnsupportedSchemaError) as exc_info:
         SqliteTournamentRepository.open(path)
 
-    assert exc_info.value.found_version == 3
-    assert exc_info.value.supported_version == 2
+    assert exc_info.value.found_version == 4
+    assert exc_info.value.supported_version == 3
 
 
 def test_database_constraints_protect_names_numbers_and_relationships(
@@ -862,9 +934,10 @@ def test_schema_v1_file_migrates_without_loss_and_supports_rounds(
         statuses = connection.execute("SELECT status FROM players").fetchall()
     finally:
         connection.close()
-    assert [row[0] for row in versions] == [1, 2]
+    assert [row[0] for row in versions] == [1, 2, 3]
     assert spreads == (100, -100)
     assert {row[0] for row in statuses} == {"active"}
+    assert _round(migrated, 1).pairing_provenance is None
 
     _reopen_equals(path, migrated, history)
 
@@ -1948,3 +2021,425 @@ def test_corrupt_round_and_outcome_data_is_reported_as_invalid_file(
         pytest.raises(InvalidTournamentFileError, match="invalid"),
     ):
         corrupted.get()
+
+
+def _write_legacy_v2_database(path: Path) -> tuple[Tournament, tuple[AuditEntry, ...]]:
+    connection = sqlite3.connect(path, isolation_level=None)
+    try:
+        connection.execute("PRAGMA foreign_keys = ON")
+        assert apply_migrations(connection, MIGRATIONS[:2]) == 2
+
+        tournament_id = TournamentId(UUID(int=801))
+        division_id = DivisionId(UUID(int=802))
+        player_ids = tuple(PlayerId(UUID(int=number)) for number in range(811, 814))
+        connection.execute(
+            """
+            INSERT INTO tournament (
+                singleton, id, name, ruleset_identifier, ruleset_version,
+                planned_rounds, status, state_version,
+                default_bye_spread, default_forfeit_spread
+            ) VALUES (1, ?, 'Legacy V2 Open', 'wespa', '0.1', 2, 'in_progress', 2, 75, -50)
+            """,
+            (str(tournament_id),),
+        )
+        connection.execute(
+            """
+            INSERT INTO divisions (id, tournament_id, name, display_order)
+            VALUES (?, ?, 'Open', 0)
+            """,
+            (str(division_id), str(tournament_id)),
+        )
+        connection.executemany(
+            """
+            INSERT INTO players (
+                id, division_id, display_number, name, wespa_id, rating, country, status
+            ) VALUES (?, ?, ?, ?, NULL, NULL, NULL, 'active')
+            """,
+            (
+                (str(player_ids[0]), str(division_id), 1, "Alice V2"),
+                (str(player_ids[1]), str(division_id), 2, "Bob V2"),
+                (str(player_ids[2]), str(division_id), 3, "Cara V2"),
+            ),
+        )
+        connection.execute(
+            """
+            INSERT INTO rounds (division_id, round_number, started)
+            VALUES (?, 1, 1)
+            """,
+            (str(division_id),),
+        )
+        connection.executemany(
+            """
+            INSERT INTO round_participants (division_id, round_number, player_id)
+            VALUES (?, 1, ?)
+            """,
+            tuple((str(division_id), str(player_id)) for player_id in player_ids),
+        )
+        connection.execute(
+            """
+            INSERT INTO boards (
+                division_id, round_number, board_number,
+                player_1_id, player_2_id, first_player_id
+            ) VALUES (?, 1, 1, ?, ?, ?)
+            """,
+            (str(division_id), str(player_ids[0]), str(player_ids[1]), str(player_ids[0])),
+        )
+        connection.execute(
+            """
+            INSERT INTO board_outcomes (
+                division_id, round_number, board_number, outcome_type,
+                score_1, score_2, bye_player_id, bye_spread, forfeit_spread
+            ) VALUES (?, 1, 1, 'game', 400, 350, NULL, NULL, NULL)
+            """,
+            (str(division_id),),
+        )
+        connection.execute(
+            """
+            INSERT INTO standalone_outcomes (
+                division_id, round_number, player_id, kind, spread
+            ) VALUES (?, 1, ?, 'bye', 100)
+            """,
+            (str(division_id), str(player_ids[2])),
+        )
+        audit_rows = (
+            (
+                1,
+                "2026-02-01T08:00:00+00:00",
+                "tournament.create",
+                "legacy-v2-director",
+                "Legacy V2 Director",
+                "human",
+                '{"name":"Legacy V2 Open"}',
+            ),
+            (
+                2,
+                "2026-02-01T08:15:00+00:00",
+                "result.game.record",
+                "v2-director",
+                "V2 Director",
+                "human",
+                '{"board_number":1,"score_1":400,"score_2":350}',
+            ),
+        )
+        connection.executemany(
+            """
+            INSERT INTO audit_entries (
+                version, timestamp, operation, actor_identifier,
+                actor_display_name, source, details_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            audit_rows,
+        )
+    finally:
+        connection.close()
+
+    expected = Tournament(
+        id=tournament_id,
+        name="Legacy V2 Open",
+        ruleset=RulesetRef("wespa", "0.1"),
+        planned_rounds=2,
+        status=TournamentStatus.IN_PROGRESS,
+        state_version=2,
+        default_bye_spread=75,
+        default_forfeit_spread=-50,
+        divisions=(
+            Division(
+                id=division_id,
+                name="Open",
+                players=(
+                    Player(player_ids[0], 1, PlayerDetails("Alice V2")),
+                    Player(player_ids[1], 2, PlayerDetails("Bob V2")),
+                    Player(player_ids[2], 3, PlayerDetails("Cara V2")),
+                ),
+                rounds=(
+                    Round(
+                        number=1,
+                        boards=(
+                            Board(
+                                1,
+                                (player_ids[0], player_ids[1]),
+                                first_player_id=player_ids[0],
+                                outcome=GameOutcome(400, 350),
+                            ),
+                        ),
+                        standalone_outcomes=(
+                            StandaloneOutcome(player_ids[2], StandaloneOutcomeKind.BYE, 100),
+                        ),
+                        participants=player_ids,
+                    ),
+                ),
+            ),
+        ),
+    )
+    history = (
+        AuditEntry(
+            version=1,
+            timestamp=datetime(2026, 2, 1, 8, 0, tzinfo=UTC),
+            operation="tournament.create",
+            actor=Actor("legacy-v2-director", "Legacy V2 Director"),
+            source=ChangeSource.HUMAN,
+            details=(("name", "Legacy V2 Open"),),
+        ),
+        AuditEntry(
+            version=2,
+            timestamp=datetime(2026, 2, 1, 8, 15, tzinfo=UTC),
+            operation="result.game.record",
+            actor=Actor("v2-director", "V2 Director"),
+            source=ChangeSource.HUMAN,
+            details=(("board_number", 1), ("score_1", 400), ("score_2", 350)),
+        ),
+    )
+    return expected, history
+
+
+def test_schema_v2_file_migrates_to_v3_without_loss(tmp_path: Path) -> None:
+    path = tmp_path / "legacy-v2.db"
+    expected, history = _write_legacy_v2_database(path)
+
+    with SqliteTournamentRepository.open(path) as repository:
+        service = _service(repository)
+        assert service.get_tournament() == expected
+        assert service.audit_history() == history
+
+    connection = sqlite3.connect(path)
+    try:
+        versions = connection.execute(
+            "SELECT version FROM schema_migrations ORDER BY version"
+        ).fetchall()
+        provenance_rows = connection.execute(
+            """
+            SELECT ruleset_identifier, ruleset_version,
+                   strategy_identifier, strategy_version, seed, input_snapshot
+            FROM rounds
+            """
+        ).fetchall()
+    finally:
+        connection.close()
+
+    assert [row[0] for row in versions] == [1, 2, 3]
+    assert provenance_rows == [(None, None, None, None, None, None)]
+
+
+def test_pairing_provenance_round_trips_clears_replaces_and_preserves_row_identity(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "provenance.db"
+    repository = SqliteTournamentRepository.create_file(path)
+    seeded = _provenance_tournament()
+    seed_history = _audit_entry(1, operation="test.seed")
+    repository.create(seeded, seed_history)
+    history = (seed_history,)
+
+    def round_rowid() -> int:
+        connection = sqlite3.connect(path)
+        try:
+            row = connection.execute(
+                "SELECT rowid FROM rounds WHERE division_id = ? AND round_number = 1",
+                (str(seeded.divisions[0].id),),
+            ).fetchone()
+            assert row is not None
+            return int(row[0])
+        finally:
+            connection.close()
+
+    original_rowid = round_rowid()
+    assert repository.get() == seeded
+    assert repository.audit_history() == history
+    repository.close()
+
+    _reopen_equals(path, seeded, history)
+    _copy_and_reopen_equals(path, tmp_path / "provenance-copied.db", seeded, history)
+
+    with SqliteTournamentRepository.open(path) as writable:
+        cleared = _with_round_provenance(seeded, None, state_version=2)
+        clear_audit = _audit_entry(2, operation="test.clear")
+        writable.save(cleared, expected_version=1, audit_entry=clear_audit)
+        cleared_history = (*history, clear_audit)
+        assert writable.get() == cleared
+        assert _round(writable.get(), 1).pairing_provenance is None
+        assert writable.audit_history() == cleared_history
+        assert round_rowid() == original_rowid
+
+        replaced = _with_round_provenance(
+            cleared,
+            REPLACEMENT_PROVENANCE,
+            state_version=3,
+        )
+        replace_audit = _audit_entry(3, operation="test.replace")
+        writable.save(replaced, expected_version=2, audit_entry=replace_audit)
+        replaced_history = (*cleared_history, replace_audit)
+        assert writable.get() == replaced
+        assert _round(writable.get(), 1).pairing_provenance == REPLACEMENT_PROVENANCE
+        assert writable.audit_history() == replaced_history
+        assert round_rowid() == original_rowid
+
+    _reopen_equals(path, replaced, replaced_history)
+    _copy_and_reopen_equals(
+        path,
+        tmp_path / "provenance-replaced-copied.db",
+        replaced,
+        replaced_history,
+    )
+
+
+def test_failed_provenance_write_rolls_back_state_and_audit(tmp_path: Path) -> None:
+    path = tmp_path / "provenance-rollback.db"
+    repository = SqliteTournamentRepository.create_file(path)
+    seeded = _provenance_tournament()
+    seed_history = _audit_entry(1, operation="test.seed")
+    repository.create(seeded, seed_history)
+    history = (seed_history,)
+    updated = _with_round_provenance(
+        seeded,
+        REPLACEMENT_PROVENANCE,
+        state_version=2,
+    )
+
+    trigger_connection = sqlite3.connect(path, isolation_level=None)
+    try:
+        trigger_connection.execute(
+            """
+            CREATE TRIGGER fail_provenance_audit
+            BEFORE INSERT ON audit_entries
+            WHEN NEW.version = 2
+            BEGIN
+                SELECT RAISE(ABORT, 'forced provenance audit failure');
+            END
+            """
+        )
+    finally:
+        trigger_connection.close()
+
+    with pytest.raises(TournamentStorageError, match="Could not save"):
+        repository.save(
+            updated,
+            expected_version=1,
+            audit_entry=_audit_entry(2, operation="test.replace"),
+        )
+    assert repository.get() == seeded
+    assert repository.audit_history() == history
+
+    trigger_connection = sqlite3.connect(path, isolation_level=None)
+    try:
+        trigger_connection.execute("DROP TRIGGER fail_provenance_audit")
+    finally:
+        trigger_connection.close()
+    repository.close()
+    _reopen_equals(path, seeded, history)
+
+
+def test_stale_save_with_provenance_writes_nothing(tmp_path: Path) -> None:
+    path = tmp_path / "stale-provenance.db"
+    repository = SqliteTournamentRepository.create_file(path)
+    seeded = _provenance_tournament()
+    seed_history = _audit_entry(1, operation="test.seed")
+    repository.create(seeded, seed_history)
+    latest = _with_round_provenance(
+        seeded,
+        REPLACEMENT_PROVENANCE,
+        state_version=2,
+    )
+    latest_audit = _audit_entry(2, operation="test.replace")
+    repository.save(latest, expected_version=1, audit_entry=latest_audit)
+    latest_history = (seed_history, latest_audit)
+    alternate = _with_round_provenance(
+        seeded,
+        None,
+        state_version=2,
+    )
+
+    with pytest.raises(StaleStateError) as exc_info:
+        repository.save(
+            alternate,
+            expected_version=1,
+            audit_entry=_audit_entry(2, operation="test.clear"),
+        )
+
+    assert exc_info.value.expected_version == 1
+    assert exc_info.value.actual_version == 2
+    assert repository.get() == latest
+    assert _round(repository.get(), 1).pairing_provenance == REPLACEMENT_PROVENANCE
+    assert repository.audit_history() == latest_history
+    repository.close()
+    _reopen_equals(path, latest, latest_history)
+
+
+def test_database_constraints_and_corruption_reject_invalid_pairing_provenance(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "provenance-constraints.db"
+    repository = SqliteTournamentRepository.create_file(path)
+    seeded = _provenance_tournament()
+    repository.create(seeded, _audit_entry(1, operation="test.seed"))
+    division_id = str(seeded.divisions[0].id)
+    repository.close()
+
+    connection = sqlite3.connect(path, isolation_level=None)
+    try:
+        connection.execute("PRAGMA foreign_keys = ON")
+        attempts: tuple[tuple[str, tuple[object, ...]], ...] = (
+            ("UPDATE rounds SET strategy_version = NULL", ()),
+            ("UPDATE rounds SET ruleset_identifier = NULL", ()),
+            ("UPDATE rounds SET ruleset_version = ''", ()),
+            ("UPDATE rounds SET input_snapshot = '   '", ()),
+            ("UPDATE rounds SET seed = 'not-an-integer'", ()),
+            (
+                """
+                INSERT INTO rounds (division_id, round_number, started, strategy_identifier)
+                VALUES (?, 2, 0, 'seeded_random')
+                """,
+                (division_id,),
+            ),
+            (
+                """
+                INSERT INTO rounds (
+                    division_id, round_number, started,
+                    ruleset_identifier, ruleset_version,
+                    strategy_identifier, strategy_version, seed, input_snapshot
+                ) VALUES (?, 2, 0, 'wespa', '0.1', 'seeded_random', '1', 'bad', '{}')
+                """,
+                (division_id,),
+            ),
+        )
+        for statement, parameters in attempts:
+            with pytest.raises(sqlite3.IntegrityError):
+                connection.execute(statement, parameters)
+        assert connection.execute(
+            """
+            SELECT ruleset_identifier, ruleset_version,
+                   strategy_identifier, strategy_version, seed, input_snapshot
+            FROM rounds WHERE division_id = ? AND round_number = 1
+            """,
+            (division_id,),
+        ).fetchone() == (
+            PROVENANCE.ruleset.identifier,
+            PROVENANCE.ruleset.version,
+            PROVENANCE.strategy_identifier,
+            PROVENANCE.strategy_version,
+            PROVENANCE.seed,
+            PROVENANCE.input_snapshot,
+        )
+    finally:
+        connection.close()
+
+    corruptions = (
+        "UPDATE rounds SET strategy_version = NULL",
+        "UPDATE rounds SET input_snapshot = ''",
+        "UPDATE rounds SET seed = 'not-an-integer'",
+    )
+    for index, statement in enumerate(corruptions):
+        corrupt_path = tmp_path / f"provenance-corrupt-{index}.db"
+        shutil.copyfile(path, corrupt_path)
+        corrupt_connection = sqlite3.connect(corrupt_path)
+        try:
+            corrupt_connection.execute("PRAGMA ignore_check_constraints = ON")
+            corrupt_connection.execute(statement)
+            corrupt_connection.commit()
+        finally:
+            corrupt_connection.close()
+
+        with (
+            SqliteTournamentRepository.open(corrupt_path) as corrupted,
+            pytest.raises(InvalidTournamentFileError, match="invalid"),
+        ):
+            corrupted.get()
