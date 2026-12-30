@@ -18,6 +18,7 @@ from dornkirk.domain.errors import (
     RoundNotFoundError,
     RoundNotReadyError,
     RoundStateError,
+    TournamentNotCompletableError,
     TournamentNotInProgressError,
     TournamentNotInSetupError,
     TournamentNotReadyError,
@@ -271,6 +272,8 @@ class Tournament:
         name: str,
         ruleset: RulesetRef,
         planned_rounds: int,
+        default_bye_spread: int = 100,
+        default_forfeit_spread: int = -100,
     ) -> "Tournament":
         """Create a new tournament in setup at state version 1."""
         return cls(
@@ -278,6 +281,8 @@ class Tournament:
             name=name,
             ruleset=ruleset,
             planned_rounds=planned_rounds,
+            default_bye_spread=default_bye_spread,
+            default_forfeit_spread=default_forfeit_spread,
         )
 
     def readiness_issues(self) -> tuple[str, ...]:
@@ -463,10 +468,37 @@ class Tournament:
             state_version=self.state_version + 1,
         )
 
+    def completion_issues(self) -> tuple[str, ...]:
+        """Return the reasons the tournament cannot complete yet."""
+        issues: list[str] = []
+        for division in self.divisions:
+            present_numbers = {round_.number for round_ in division.rounds}
+            missing_numbers = [
+                number
+                for number in range(1, self.planned_rounds + 1)
+                if number not in present_numbers
+            ]
+            if missing_numbers:
+                label = "round" if len(missing_numbers) == 1 else "rounds"
+                numbers = ", ".join(str(number) for number in missing_numbers)
+                issues.append(
+                    f"division '{division.name}' is missing {label} {numbers} of "
+                    f"{self.planned_rounds} planned rounds"
+                )
+            for round_ in division.rounds:
+                if round_.status is not RoundStatus.COMPLETED:
+                    issues.append(
+                        f"division '{division.name}' round {round_.number} is {round_.status.value}"
+                    )
+        return tuple(issues)
+
     def complete(self) -> "Tournament":
-        """Move a tournament in progress to completed."""
+        """Move a tournament in progress to completed once all rounds are done."""
         if self.status is not TournamentStatus.IN_PROGRESS:
             raise InvalidTransitionError("complete the tournament", self.status.value)
+        issues = self.completion_issues()
+        if issues:
+            raise TournamentNotCompletableError(issues)
         return replace(
             self,
             status=TournamentStatus.COMPLETED,
@@ -538,6 +570,201 @@ class Tournament:
         self._require_entries_active(division, new_round)
         return self._with_replaced_round(division_index, round_index, division, new_round)
 
+    def add_draft_board(
+        self,
+        division_id: DivisionId,
+        round_number: int,
+        board_number: int,
+        player_1_id: PlayerId,
+        player_2_id: PlayerId,
+        *,
+        first_player_id: PlayerId | None = None,
+    ) -> "Tournament":
+        """Add a board to a draft round."""
+        self._require_in_progress("change a draft round")
+        division_index, round_index, division, round_ = self._locate_draft_round(
+            "add a board to a draft round", division_id, round_number
+        )
+        board = Board(
+            board_number,
+            (player_1_id, player_2_id),
+            first_player_id=first_player_id,
+        )
+        new_round = self._replace_draft_plan(
+            round_,
+            boards=(*round_.boards, board),
+            standalone_outcomes=round_.standalone_outcomes,
+        )
+        self._require_entries_active(division, new_round)
+        return self._with_replaced_round(division_index, round_index, division, new_round)
+
+    def remove_draft_board(
+        self,
+        division_id: DivisionId,
+        round_number: int,
+        board_number: int,
+    ) -> "Tournament":
+        """Remove a board from a draft round."""
+        self._require_in_progress("change a draft round")
+        division_index, round_index, division, round_ = self._locate_draft_round(
+            "remove a board from a draft round", division_id, round_number
+        )
+        board_index = self._board_index(division_id, round_number, round_, board_number)
+        boards = round_.boards[:board_index] + round_.boards[board_index + 1 :]
+        new_round = self._replace_draft_plan(
+            round_,
+            boards=boards,
+            standalone_outcomes=round_.standalone_outcomes,
+        )
+        return self._with_replaced_round(division_index, round_index, division, new_round)
+
+    def set_draft_board_players(
+        self,
+        division_id: DivisionId,
+        round_number: int,
+        board_number: int,
+        player_1_id: PlayerId,
+        player_2_id: PlayerId,
+    ) -> "Tournament":
+        """Replace the two players on a draft board, preserving valid orientation."""
+        self._require_in_progress("change a draft round")
+        division_index, round_index, division, round_ = self._locate_draft_round(
+            "replace board players in a draft round", division_id, round_number
+        )
+        board_index = self._board_index(division_id, round_number, round_, board_number)
+        board = round_.boards[board_index]
+        first_player_id = (
+            board.first_player_id if board.first_player_id in (player_1_id, player_2_id) else None
+        )
+        updated_board = replace(
+            board,
+            players=(player_1_id, player_2_id),
+            first_player_id=first_player_id,
+        )
+        boards = (
+            *round_.boards[:board_index],
+            updated_board,
+            *round_.boards[board_index + 1 :],
+        )
+        new_round = self._replace_draft_plan(
+            round_,
+            boards=boards,
+            standalone_outcomes=round_.standalone_outcomes,
+        )
+        self._require_entries_active(division, new_round)
+        return self._with_replaced_round(division_index, round_index, division, new_round)
+
+    def set_draft_board_number(
+        self,
+        division_id: DivisionId,
+        round_number: int,
+        board_number: int,
+        new_board_number: int,
+    ) -> "Tournament":
+        """Change a draft board's number."""
+        self._require_in_progress("change a draft round")
+        division_index, round_index, division, round_ = self._locate_draft_round(
+            "renumber a board in a draft round", division_id, round_number
+        )
+        board_index = self._board_index(division_id, round_number, round_, board_number)
+        updated_board = replace(round_.boards[board_index], number=new_board_number)
+        boards = (
+            *round_.boards[:board_index],
+            updated_board,
+            *round_.boards[board_index + 1 :],
+        )
+        new_round = self._replace_draft_plan(
+            round_,
+            boards=boards,
+            standalone_outcomes=round_.standalone_outcomes,
+        )
+        return self._with_replaced_round(division_index, round_index, division, new_round)
+
+    def set_draft_board_first_player(
+        self,
+        division_id: DivisionId,
+        round_number: int,
+        board_number: int,
+        first_player_id: PlayerId | None,
+    ) -> "Tournament":
+        """Set or clear the optional first player on a draft board."""
+        self._require_in_progress("change a draft round")
+        division_index, round_index, division, round_ = self._locate_draft_round(
+            "set board first player in a draft round", division_id, round_number
+        )
+        board_index = self._board_index(division_id, round_number, round_, board_number)
+        updated_board = replace(
+            round_.boards[board_index],
+            first_player_id=first_player_id,
+        )
+        boards = (
+            *round_.boards[:board_index],
+            updated_board,
+            *round_.boards[board_index + 1 :],
+        )
+        new_round = self._replace_draft_plan(
+            round_,
+            boards=boards,
+            standalone_outcomes=round_.standalone_outcomes,
+        )
+        return self._with_replaced_round(division_index, round_index, division, new_round)
+
+    def add_draft_standalone_outcome(
+        self,
+        division_id: DivisionId,
+        round_number: int,
+        player_id: PlayerId,
+        kind: StandaloneOutcomeKind,
+        spread: int | None = None,
+    ) -> "Tournament":
+        """Add a standalone bye or forfeit to a draft round."""
+        self._require_in_progress("change a draft round")
+        division_index, round_index, division, round_ = self._locate_draft_round(
+            "add a standalone outcome to a draft round", division_id, round_number
+        )
+        if spread is None:
+            spread = (
+                self.default_bye_spread
+                if kind == StandaloneOutcomeKind.BYE
+                else self.default_forfeit_spread
+            )
+        outcome = StandaloneOutcome(player_id, kind, spread)
+        new_round = self._replace_draft_plan(
+            round_,
+            boards=round_.boards,
+            standalone_outcomes=(*round_.standalone_outcomes, outcome),
+        )
+        self._require_entries_active(division, new_round)
+        return self._with_replaced_round(division_index, round_index, division, new_round)
+
+    def remove_draft_standalone_outcome(
+        self,
+        division_id: DivisionId,
+        round_number: int,
+        player_id: PlayerId,
+    ) -> "Tournament":
+        """Remove a player's standalone bye or forfeit from a draft round."""
+        self._require_in_progress("change a draft round")
+        division_index, round_index, division, round_ = self._locate_draft_round(
+            "remove a standalone outcome from a draft round", division_id, round_number
+        )
+        for outcome_index, outcome in enumerate(round_.standalone_outcomes):
+            if outcome.player_id == player_id:
+                outcomes = (
+                    round_.standalone_outcomes[:outcome_index]
+                    + round_.standalone_outcomes[outcome_index + 1 :]
+                )
+                new_round = self._replace_draft_plan(
+                    round_,
+                    boards=round_.boards,
+                    standalone_outcomes=outcomes,
+                )
+                return self._with_replaced_round(division_index, round_index, division, new_round)
+        raise InvalidValueError(
+            "player_id",
+            f"player {player_id} has no standalone outcome in round {round_.number}",
+        )
+
     def start_round(self, division_id: DivisionId, round_number: int) -> "Tournament":
         """Freeze the active roster as participants and start a draft round."""
         self._require_in_progress("start a round")
@@ -551,18 +778,31 @@ class Tournament:
             player.id for player in division.players if player.status is PlayerStatus.ACTIVE
         }
         assigned_ids = set(round_.entry_player_ids)
-        missing = sorted(active_ids - assigned_ids, key=str)
-        extra = sorted(assigned_ids - active_ids, key=str)
+
+        def player_sort_key(player_id: PlayerId) -> tuple[int, str]:
+            for player in division.players:
+                if player.id == player_id:
+                    return player.display_number, str(player_id)
+            return 1_000_000_000, str(player_id)
+
+        def describe(player_id: PlayerId) -> str:
+            for player in division.players:
+                if player.id == player_id:
+                    return f"#{player.display_number} {player.details.name} ({player_id})"
+            return str(player_id)
+
+        missing = sorted(active_ids - assigned_ids, key=player_sort_key)
+        extra = sorted(assigned_ids - active_ids, key=player_sort_key)
         reasons: list[str] = []
         if missing:
             reasons.append(
                 "active players without a board or bye/forfeit: "
-                + ", ".join(str(player_id) for player_id in missing)
+                + ", ".join(describe(player_id) for player_id in missing)
             )
         if extra:
             reasons.append(
                 "assigned players who are not active: "
-                + ", ".join(str(player_id) for player_id in extra)
+                + ", ".join(describe(player_id) for player_id in extra)
             )
         if reasons:
             raise RoundNotReadyError(round_.number, tuple(reasons))
@@ -684,6 +924,87 @@ class Tournament:
             round_,
             board_index,
             GameOutcome(score_1, score_2),
+        )
+
+    def correct_bye_forfeit_spread(
+        self,
+        division_id: DivisionId,
+        round_number: int,
+        board_number: int,
+        *,
+        bye_spread: int | None = None,
+        forfeit_spread: int | None = None,
+    ) -> "Tournament":
+        """Correct one or both spreads of a board's bye/forfeit outcome."""
+        self._require_in_progress("correct a bye/forfeit spread")
+        if bye_spread is None and forfeit_spread is None:
+            raise InvalidValueError(
+                "spread", "at least one of bye_spread or forfeit_spread must be provided"
+            )
+        (
+            division_index,
+            round_index,
+            division,
+            round_,
+            board_index,
+            board,
+        ) = self._locate_board(division_id, round_number, board_number)
+        if round_.status is RoundStatus.DRAFT:
+            raise RoundStateError(
+                "correct a bye/forfeit spread", round_.number, round_.status.value
+            )
+        if not isinstance(board.outcome, ByeForfeitOutcome):
+            raise InvalidValueError(
+                "board_number",
+                f"board {board.number} does not contain a bye/forfeit result",
+            )
+        outcome = replace(
+            board.outcome,
+            bye_spread=board.outcome.bye_spread if bye_spread is None else bye_spread,
+            forfeit_spread=(
+                board.outcome.forfeit_spread if forfeit_spread is None else forfeit_spread
+            ),
+        )
+        return self._replace_board_outcome(
+            division_index, round_index, division, round_, board_index, outcome
+        )
+
+    def correct_standalone_outcome_spread(
+        self,
+        division_id: DivisionId,
+        round_number: int,
+        player_id: PlayerId,
+        spread: int,
+    ) -> "Tournament":
+        """Correct the spread of a player's standalone bye/forfeit outcome."""
+        self._require_in_progress("correct a standalone outcome spread")
+        division_index, round_index, division, round_ = self._locate_round(
+            division_id, round_number
+        )
+        if round_.status is RoundStatus.DRAFT:
+            raise RoundStateError(
+                "correct a standalone outcome spread", round_.number, round_.status.value
+            )
+        for outcome_index, outcome in enumerate(round_.standalone_outcomes):
+            if outcome.player_id == player_id:
+                updated_outcome = replace(outcome, spread=spread)
+                outcomes = (
+                    *round_.standalone_outcomes[:outcome_index],
+                    updated_outcome,
+                    *round_.standalone_outcomes[outcome_index + 1 :],
+                )
+                updated_round = Round(
+                    number=round_.number,
+                    boards=round_.boards,
+                    standalone_outcomes=outcomes,
+                    participants=round_.participants,
+                )
+                return self._with_replaced_round(
+                    division_index, round_index, division, updated_round
+                )
+        raise InvalidValueError(
+            "player_id",
+            f"player {player_id} has no standalone outcome in round {round_.number}",
         )
 
     def replace_game_with_no_show(
@@ -897,17 +1218,48 @@ class Tournament:
         division_index, round_index, division, round_ = self._locate_round(
             division_id, round_number
         )
+        board_index = self._board_index(division_id, round_number, round_, board_number)
+        return (
+            division_index,
+            round_index,
+            division,
+            round_,
+            board_index,
+            round_.boards[board_index],
+        )
+
+    def _locate_draft_round(
+        self, operation: str, division_id: DivisionId, round_number: int
+    ) -> tuple[int, int, Division, Round]:
+        division_index, round_index, division, round_ = self._locate_round(
+            division_id, round_number
+        )
+        if round_.status is not RoundStatus.DRAFT:
+            raise RoundStateError(operation, round_.number, round_.status.value)
+        return division_index, round_index, division, round_
+
+    @staticmethod
+    def _board_index(
+        division_id: DivisionId, round_number: int, round_: Round, board_number: int
+    ) -> int:
         for board_index, board in enumerate(round_.boards):
             if board.number == board_number:
-                return (
-                    division_index,
-                    round_index,
-                    division,
-                    round_,
-                    board_index,
-                    board,
-                )
+                return board_index
         raise BoardNotFoundError(division_id, round_number, board_number)
+
+    @staticmethod
+    def _replace_draft_plan(
+        round_: Round,
+        *,
+        boards: Sequence[Board],
+        standalone_outcomes: Sequence[StandaloneOutcome],
+    ) -> Round:
+        return Round(
+            number=round_.number,
+            boards=tuple(boards),
+            standalone_outcomes=tuple(standalone_outcomes),
+            participants=None,
+        )
 
     def _with_replaced_round(
         self,

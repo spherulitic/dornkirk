@@ -251,7 +251,17 @@ def test_round_creation_and_mutation_require_an_in_progress_tournament() -> None
     with pytest.raises(TournamentNotInProgressError):
         setup.create_round(DIV_A)
 
-    completed = _started_tournament().complete()
+    ready = _started_tournament(planned_rounds=1).create_round(DIV_A)
+    ready = ready.set_draft_round(
+        DIV_A,
+        1,
+        (),
+        tuple(
+            StandaloneOutcome(player_id, StandaloneOutcomeKind.BYE, 100)
+            for player_id in (P1, P2, P3, P4)
+        ),
+    ).start_round(DIV_A, 1)
+    completed = ready.complete()
     with pytest.raises(TournamentNotInProgressError):
         completed.create_round(DIV_A)
 
@@ -325,7 +335,9 @@ def test_start_round_requires_exact_coverage_of_active_players() -> None:
         partial.start_round(DIV_A, 1)
 
     assert exc_info.value.round_number == 1
-    assert exc_info.value.reasons == (f"active players without a board or bye/forfeit: {P3}, {P4}",)
+    assert exc_info.value.reasons == (
+        f"active players without a board or bye/forfeit: #3 Player 3 ({P3}), #4 Player 4 ({P4})",
+    )
     assert partial.state_version == tournament.state_version + 1
 
 

@@ -14,7 +14,10 @@ from dornkirk.domain import (
     PlayerDetails,
     PlayerId,
     PlayerNotFoundError,
+    PlayerStatus,
     RulesetRef,
+    StandaloneOutcome,
+    StandaloneOutcomeKind,
     Tournament,
     TournamentId,
     TournamentNotInSetupError,
@@ -70,6 +73,21 @@ def _player(tournament: Tournament, player_id: PlayerId) -> Player:
 
 def _numbers(tournament: Tournament, division_id: DivisionId) -> list[int]:
     return [player.display_number for player in _division(tournament, division_id).players]
+
+
+def _complete_all_rounds(tournament: Tournament) -> Tournament:
+    for division_id in (division.id for division in tournament.divisions):
+        for round_number in range(1, tournament.planned_rounds + 1):
+            division = _division(tournament, division_id)
+            outcomes = tuple(
+                StandaloneOutcome(player.id, StandaloneOutcomeKind.BYE, 100)
+                for player in division.players
+                if player.status is PlayerStatus.ACTIVE
+            )
+            tournament = tournament.create_round(division_id)
+            tournament = tournament.set_draft_round(division_id, round_number, (), outcomes)
+            tournament = tournament.start_round(division_id, round_number)
+    return tournament
 
 
 def _assert_setup_only_operations_refused(tournament: Tournament) -> None:
@@ -155,9 +173,10 @@ def test_lifecycle_rejects_every_other_transition() -> None:
     with pytest.raises(InvalidTransitionError, match="Cannot start"):
         started.start()
 
-    completed = started.complete()
+    ready = _complete_all_rounds(started)
+    completed = ready.complete()
     assert completed.status is TournamentStatus.COMPLETED
-    assert completed.state_version == tournament.state_version + 2
+    assert completed.state_version == ready.state_version + 1
     with pytest.raises(InvalidTransitionError, match="Cannot start"):
         completed.start()
     with pytest.raises(InvalidTransitionError, match="Cannot complete"):
@@ -169,7 +188,8 @@ def test_setup_operations_are_refused_while_in_progress() -> None:
 
 
 def test_setup_operations_are_refused_after_completion() -> None:
-    _assert_setup_only_operations_refused(_setup_tournament().start().complete())
+    completed = _complete_all_rounds(_setup_tournament().start()).complete()
+    _assert_setup_only_operations_refused(completed)
 
 
 def test_reconfigure_updates_editable_fields_and_increments_version() -> None:

@@ -84,6 +84,15 @@ class TournamentNotInProgressError(DomainError):
         super().__init__(f"Cannot {operation} when the tournament is {current_status}.")
 
 
+class TournamentNotCompletableError(DomainError):
+    """The tournament cannot complete until every planned round is completed."""
+
+    def __init__(self, reasons: tuple[str, ...]) -> None:
+        self.reasons = reasons
+        details = "; ".join(reasons)
+        super().__init__(f"Tournament is not ready to complete: {details}.")
+
+
 class RoundNotFoundError(NotFoundError):
     """The requested round does not exist in a division."""
 
