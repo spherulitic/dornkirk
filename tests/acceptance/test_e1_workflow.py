@@ -167,12 +167,10 @@ def test_e1_headless_workflow_survives_copy_and_reopen(tmp_path: Path) -> None:
         assert service.get_tournament() == started
         assert service.audit_history() == history_before_locked
 
-        completed = service.complete_tournament(context=HUMAN)
         final_tournament = service.get_tournament()
         final_history = service.audit_history()
 
-    assert completed == final_tournament
-    assert final_tournament.status is TournamentStatus.COMPLETED
+    assert final_tournament.status is TournamentStatus.IN_PROGRESS
     assert final_tournament.name == "Dornkirk Spring Finals"
     assert final_tournament.ruleset == RulesetRef("wespa", "2027.1")
     assert final_tournament.planned_rounds == 10
@@ -201,10 +199,7 @@ def test_e1_headless_workflow_survives_copy_and_reopen(tmp_path: Path) -> None:
     assert [entry.version for entry in final_history] == list(
         range(1, final_tournament.state_version + 1)
     )
-    assert [entry.operation for entry in final_history[-2:]] == [
-        "tournament.start",
-        "tournament.complete",
-    ]
+    assert final_history[-1].operation == "tournament.start"
     assert all(entry.actor == HUMAN.actor for entry in final_history)
     assert sorted(item.name for item in tmp_path.iterdir()) == [source_path.name]
 

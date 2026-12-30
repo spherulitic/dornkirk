@@ -13,6 +13,7 @@ from dornkirk.application import (
     TournamentService,
 )
 from dornkirk.domain import (
+    Board,
     Division,
     DivisionId,
     DivisionNotEmptyError,
@@ -24,7 +25,10 @@ from dornkirk.domain import (
     PlayerDetails,
     PlayerId,
     PlayerNotFoundError,
+    PlayerStatus,
     RulesetRef,
+    StandaloneOutcome,
+    StandaloneOutcomeKind,
     Tournament,
     TournamentId,
     TournamentNotInSetupError,
@@ -128,6 +132,24 @@ def _populated_service() -> tuple[TournamentService, Tournament]:
     return service, tournament
 
 
+def _finish_tournament(service: TournamentService, tournament: Tournament) -> Tournament:
+    for division in tournament.divisions:
+        for round_number in range(1, tournament.planned_rounds + 1):
+            current = service.get_tournament()
+            division_now = _division_named(current, division.name)
+            outcomes = tuple(
+                StandaloneOutcome(player.id, StandaloneOutcomeKind.BYE, 100)
+                for player in division_now.players
+                if player.status is PlayerStatus.ACTIVE
+            )
+            tournament = service.create_round(division.id, context=HUMAN)
+            tournament = service.set_draft_round(
+                division.id, round_number, (), outcomes, context=HUMAN
+            )
+            tournament = service.start_round(division.id, round_number, context=HUMAN)
+    return service.complete_tournament(context=HUMAN)
+
+
 def test_create_tournament_records_initial_version_and_audit() -> None:
     service, repository = _new_service()
 
@@ -153,6 +175,8 @@ def test_create_tournament_records_initial_version_and_audit() -> None:
         "ruleset_identifier": "wespa",
         "ruleset_version": "2026.1",
         "planned_rounds": 8,
+        "default_bye_spread": 100,
+        "default_forfeit_spread": -100,
     }
     assert repository.audit_history() == history
 
@@ -193,22 +217,40 @@ def test_queries_do_not_change_state_version_or_audit_history() -> None:
 
 def test_full_workflow_has_one_versioned_audit_entry_per_operation() -> None:
     service, tournament = _populated_service()
+    open_id = _division_named(tournament, "Open").id
+    intermediate_id = _division_named(tournament, "Intermediate").id
+    alice = _player_named(tournament, "Alice")
+    bob = _player_named(tournament, "Bob")
+    cara = _player_named(tournament, "Cara")
 
     reconfigured = service.reconfigure_tournament(
         name="Spring Finals",
-        planned_rounds=10,
+        planned_rounds=1,
         context=ASSISTANT,
     )
     started = service.start_tournament(context=AUTOMATED)
+    service.create_round(open_id, context=HUMAN)
+    service.set_draft_round(open_id, 1, (Board(1, (alice.id, bob.id)),), context=HUMAN)
+    service.start_round(open_id, 1, context=HUMAN)
+    service.record_game_result(open_id, 1, 1, 400, 350, context=HUMAN)
+    service.create_round(intermediate_id, context=HUMAN)
+    service.set_draft_round(
+        intermediate_id,
+        1,
+        (),
+        (StandaloneOutcome(cara.id, StandaloneOutcomeKind.BYE, 100),),
+        context=HUMAN,
+    )
+    service.start_round(intermediate_id, 1, context=HUMAN)
     completed = service.complete_tournament(context=HUMAN)
 
     assert tournament.state_version == 6
     assert reconfigured.state_version == 7
     assert started.state_version == 8
-    assert completed.state_version == 9
+    assert completed.state_version == 16
 
     history = service.audit_history()
-    assert [entry.version for entry in history] == list(range(1, 10))
+    assert [entry.version for entry in history] == list(range(1, 17))
     assert [entry.operation for entry in history] == [
         "tournament.create",
         "division.add",
@@ -218,6 +260,13 @@ def test_full_workflow_has_one_versioned_audit_entry_per_operation() -> None:
         "player.add",
         "tournament.reconfigure",
         "tournament.start",
+        "round.create",
+        "round.draft.replace",
+        "round.start",
+        "result.game.record",
+        "round.create",
+        "round.draft.replace",
+        "round.start",
         "tournament.complete",
     ]
     assert all(entry.timestamp == NOW for entry in history)
@@ -230,12 +279,13 @@ def test_full_workflow_has_one_versioned_audit_entry_per_operation() -> None:
         ChangeSource.HUMAN,
         ChangeSource.ASSISTANT,
         ChangeSource.AUTOMATED,
+        *[ChangeSource.HUMAN] * 7,
         ChangeSource.HUMAN,
     ]
     assert history[6].actor == ASSISTANT.actor
     assert history[7].actor == AUTOMATED.actor
     assert history[7].details_dict() == {"status": "in_progress"}
-    assert history[8].details_dict() == {"status": "completed"}
+    assert history[-1].details_dict() == {"status": "completed"}
 
 
 def test_reconfigure_audits_only_supplied_fields() -> None:
@@ -442,8 +492,9 @@ def test_start_tournament_refuses_incomplete_setup_without_auditing() -> None:
 
 def test_completed_tournament_refuses_roster_changes_without_auditing() -> None:
     service, tournament = _populated_service()
-    service.start_tournament(context=HUMAN)
-    completed = service.complete_tournament(context=HUMAN)
+    tournament = service.reconfigure_tournament(planned_rounds=1, context=HUMAN)
+    started = service.start_tournament(context=HUMAN)
+    completed = _finish_tournament(service, started)
     history = service.audit_history()
     open_id = _division_named(completed, "Open").id
 
@@ -452,7 +503,7 @@ def test_completed_tournament_refuses_roster_changes_without_auditing() -> None:
 
     assert service.get_tournament() == completed
     assert service.audit_history() == history
-    assert completed.state_version == tournament.state_version + 2
+    assert completed.state_version == tournament.state_version + 8
 
 
 def test_failed_operations_leave_state_version_and_audit_unchanged() -> None:

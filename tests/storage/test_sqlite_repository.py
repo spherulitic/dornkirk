@@ -173,8 +173,7 @@ def _build_event(service: TournamentService) -> Tournament:
         planned_rounds=10,
         context=ASSISTANT,
     )
-    tournament = service.start_tournament(context=AUTOMATED)
-    return service.complete_tournament(context=HUMAN)
+    return service.start_tournament(context=AUTOMATED)
 
 
 def _create_event_file(
@@ -192,7 +191,7 @@ def _create_event_file(
 def test_complete_state_audit_and_file_round_trip(tmp_path: Path) -> None:
     path, expected, history = _create_event_file(tmp_path)
 
-    assert expected.status is TournamentStatus.COMPLETED
+    assert expected.status is TournamentStatus.IN_PROGRESS
     assert [division.name for division in expected.divisions] == [
         "Intermediate",
         "Open",

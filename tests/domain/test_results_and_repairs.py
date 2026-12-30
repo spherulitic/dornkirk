@@ -85,7 +85,10 @@ def _board(tournament: Tournament, number: int, round_number: int = 1) -> Board:
 
 
 def _completed_four_player_round() -> Tournament:
-    tournament = _started_four_player_round()
+    tournament = _started_tournament(4, planned_rounds=1).create_round(DIV_A)
+    tournament = tournament.set_draft_round(
+        DIV_A, 1, (Board(1, (P1, P2)), Board(2, (P3, P4)))
+    ).start_round(DIV_A, 1)
     tournament = tournament.record_game_result(DIV_A, 1, 1, 400, 350)
     return tournament.record_game_result(DIV_A, 1, 2, 350, 350)
 
@@ -129,7 +132,8 @@ def test_game_result_entry_requires_started_unresolved_board_in_active_tournamen
     with pytest.raises(RoundStateError, match="completed"):
         completed_round.record_game_result(DIV_A, 1, 1, 100, 100)
 
-    completed_tournament = completed_round.complete()
+    single_round = _completed_four_player_round()
+    completed_tournament = single_round.complete()
     with pytest.raises(TournamentNotInProgressError):
         completed_tournament.record_game_result(DIV_A, 1, 1, 100, 100)
 
@@ -202,7 +206,7 @@ def test_correct_game_result_requires_an_actual_game() -> None:
 
 
 def test_completed_game_can_become_a_bye_forfeit_pair_and_be_restored() -> None:
-    tournament = _started_tournament(4).create_round(DIV_A)
+    tournament = _started_tournament(4, planned_rounds=1).create_round(DIV_A)
     tournament = tournament.set_draft_round(
         DIV_A,
         1,
