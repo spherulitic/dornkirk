@@ -29,6 +29,7 @@ from dornkirk.domain import (
     DivisionId,
     DomainError,
     GameOutcome,
+    PairingProvenance,
     Player,
     PlayerDetails,
     PlayerId,
@@ -435,14 +436,48 @@ class SqliteTournamentRepository:
                 (division_id, round_.number, player_id),
             )
 
+        provenance = round_.pairing_provenance
+        if provenance is None:
+            provenance_values: tuple[str | int | None, ...] = (
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+        else:
+            provenance_values = (
+                provenance.ruleset.identifier,
+                provenance.ruleset.version,
+                provenance.strategy_identifier,
+                provenance.strategy_version,
+                provenance.seed,
+                provenance.input_snapshot,
+            )
         self._connection.execute(
             """
-            INSERT INTO rounds (division_id, round_number, started)
-            VALUES (?, ?, ?)
+            INSERT INTO rounds (
+                division_id, round_number, started,
+                ruleset_identifier, ruleset_version,
+                strategy_identifier, strategy_version, seed, input_snapshot
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(division_id, round_number) DO UPDATE SET
-                started = excluded.started
+                started = excluded.started,
+                ruleset_identifier = excluded.ruleset_identifier,
+                ruleset_version = excluded.ruleset_version,
+                strategy_identifier = excluded.strategy_identifier,
+                strategy_version = excluded.strategy_version,
+                seed = excluded.seed,
+                input_snapshot = excluded.input_snapshot
             """,
-            (division_id, round_.number, 0 if round_.participants is None else 1),
+            (
+                division_id,
+                round_.number,
+                0 if round_.participants is None else 1,
+                *provenance_values,
+            ),
         )
         for player_id in sorted(desired_participants - existing_participants):
             self._connection.execute(
@@ -654,7 +689,9 @@ class SqliteTournamentRepository:
         ).fetchall()
         round_rows = self._connection.execute(
             """
-            SELECT division_id, round_number, started
+            SELECT division_id, round_number, started,
+                   ruleset_identifier, ruleset_version,
+                   strategy_identifier, strategy_version, seed, input_snapshot
             FROM rounds
             ORDER BY division_id ASC, round_number ASC
             """
@@ -713,6 +750,7 @@ class SqliteTournamentRepository:
 
             round_started: dict[tuple[str, int], bool] = {}
             participants_by_round: dict[tuple[str, int], list[PlayerId]] = {}
+            pairing_provenance_by_round: dict[tuple[str, int], PairingProvenance | None] = {}
             for round_row in round_rows:
                 division_key = str(round_row[0])
                 if division_key not in division_ids:
@@ -726,6 +764,42 @@ class SqliteTournamentRepository:
                     raise ValueError(f"round {key} has invalid started value {started_value}")
                 round_started[key] = started_value == 1
                 participants_by_round[key] = []
+                provenance_values = tuple(round_row[3:9])
+                provenance: PairingProvenance | None
+                if all(value is None for value in provenance_values):
+                    provenance = None
+                else:
+                    (
+                        ruleset_identifier,
+                        ruleset_version,
+                        strategy_identifier,
+                        strategy_version,
+                        seed_value,
+                        input_snapshot,
+                    ) = provenance_values
+                    if (
+                        ruleset_identifier is None
+                        or ruleset_version is None
+                        or strategy_identifier is None
+                        or strategy_version is None
+                        or input_snapshot is None
+                    ):
+                        raise ValueError(f"round {key} has incomplete pairing provenance")
+                    provenance = PairingProvenance(
+                        ruleset=RulesetRef(
+                            str(ruleset_identifier),
+                            str(ruleset_version),
+                        ),
+                        strategy_identifier=str(strategy_identifier),
+                        strategy_version=str(strategy_version),
+                        input_snapshot=str(input_snapshot),
+                        seed=(
+                            None
+                            if seed_value is None
+                            else _require_integer(seed_value, "pairing seed")
+                        ),
+                    )
+                pairing_provenance_by_round[key] = provenance
 
             for participant_row in participant_rows:
                 key = (
@@ -860,6 +934,7 @@ class SqliteTournamentRepository:
                     boards=tuple(boards),
                     standalone_outcomes=tuple(standalone_by_round[key]),
                     participants=tuple(participant_ids) if started else None,
+                    pairing_provenance=pairing_provenance_by_round[key],
                 )
                 rounds_by_division.setdefault(division_key, []).append(round_)
             if consumed_outcome_keys != set(outcomes_by_board):

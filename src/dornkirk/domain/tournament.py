@@ -566,6 +566,7 @@ class Tournament:
             boards=tuple(boards),
             standalone_outcomes=tuple(standalone_outcomes),
             participants=None,
+            pairing_provenance=None,
         )
         self._require_entries_active(division, new_round)
         return self._with_replaced_round(division_index, round_index, division, new_round)
@@ -812,6 +813,7 @@ class Tournament:
             boards=round_.boards,
             standalone_outcomes=round_.standalone_outcomes,
             participants=tuple(sorted(active_ids, key=str)),
+            pairing_provenance=round_.pairing_provenance,
         )
         return self._with_replaced_round(division_index, round_index, division, new_round)
 
@@ -998,6 +1000,7 @@ class Tournament:
                     boards=round_.boards,
                     standalone_outcomes=outcomes,
                     participants=round_.participants,
+                    pairing_provenance=round_.pairing_provenance,
                 )
                 return self._with_replaced_round(
                     division_index, round_index, division, updated_round
@@ -1120,6 +1123,7 @@ class Tournament:
             boards=supplied_boards,
             standalone_outcomes=supplied_outcomes,
             participants=new_participants,
+            pairing_provenance=round_.pairing_provenance,
         )
 
         existing_completed = {
@@ -1259,6 +1263,7 @@ class Tournament:
             boards=tuple(boards),
             standalone_outcomes=tuple(standalone_outcomes),
             participants=None,
+            pairing_provenance=None,
         )
 
     def _with_replaced_round(
@@ -1307,6 +1312,7 @@ class Tournament:
             boards=boards,
             standalone_outcomes=round_.standalone_outcomes,
             participants=round_.participants,
+            pairing_provenance=round_.pairing_provenance,
         )
         return self._with_replaced_round(division_index, round_index, division, updated_round)
 
@@ -1351,6 +1357,7 @@ class Tournament:
                 boards=tuple(new_boards),
                 standalone_outcomes=tuple(new_outcomes),
                 participants=None,
+                pairing_provenance=round_.pairing_provenance,
             )
 
         if player_id not in round_.participants:
@@ -1380,6 +1387,7 @@ class Tournament:
             boards=tuple(new_boards),
             standalone_outcomes=tuple(new_outcomes),
             participants=new_participants,
+            pairing_provenance=round_.pairing_provenance,
         )
 
     def _replace_division(self, index: int, division: Division) -> "Tournament":

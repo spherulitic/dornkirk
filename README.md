@@ -89,7 +89,7 @@ Generated `*.db` tournament files are ignored and must not be committed.
 
 ## Headless usage
 
-Tournament files are SQLite databases with a `.db` extension and schema version 2.
+Tournament files are SQLite databases with a `.db` extension and schema version 3.
 Creation refuses to overwrite an existing file. This example uses `wespa 0.1`, plans a
 round with one manual board, records a result, and reads standings:
 
@@ -157,12 +157,15 @@ Each file stores one tournament, its divisions, roster, rounds, participants, bo
 outcomes, audit entries, and migration history. Schema version 2 adds default bye/forfeit
 spreads (defaults `100` and `-100`), player `active`/`withdrawn` status, and the rounds,
 participants, boards, outcomes, and standalone-outcome tables with foreign-key, check, and
-trigger invariants. Opening a schema version 1 file upgrades it transactionally to
-version 2 without losing state or audit history; existing tournaments receive the default
-spreads and active player statuses. Opening a file from a newer unsupported schema is
-refused. The database uses rollback (`DELETE`) journal mode and foreign keys, so a cleanly
-closed tournament is one portable file that can be copied and reopened; failed writes roll
-back both state and audit entry, and saves against a stale state version are refused.
+trigger invariants. Schema version 3 adds optional immutable pairing provenance on rounds
+(ruleset identifier/version, strategy identifier/version, nullable integer seed, and exact
+input snapshot) guarded by an all-or-none check constraint. Opening a schema version 1 or
+2 file upgrades it transactionally to version 3 without losing state or audit history;
+existing rounds have no pairing provenance. Opening a file from a newer unsupported schema
+is refused. The database uses rollback (`DELETE`) journal mode and foreign keys, so a
+cleanly closed tournament is one portable file that can be copied and reopened; failed
+writes roll back both state and audit entry, and saves against a stale state version are
+refused.
 
 The examples and the end-to-end E1 setup and E2 tournament workflows are exercised by the
 test suite.
