@@ -26,7 +26,7 @@ behavior.
 | `application` | Implemented | Per-tournament operations and queries, attribution and audit records, clock/ID protocols, and the repository contract with an in-memory implementation. |
 | `storage` | Implemented | One-file SQLite repository, transactional schema migrations, audit persistence, and optimistic version checks. |
 | `pairing` | Planned | Pure pairing strategies and validation through a frozen request/result contract. |
-| `rules` | Planned | Versioned WESPA scoring and standings profiles. |
+| `rules` | Implemented | Pure, versioned WESPA scoring profiles and derived division standings. No I/O. |
 | `reports` | Planned | Deterministic pairing sheets, standings, and printable or machine-readable artifacts. |
 | `assistant` | Planned | LLM provider integration that turns natural language into application queries or proposed operations. |
 | `tui` | Planned | The first interactive Textual front end. |
@@ -48,11 +48,12 @@ tui ---------> assistant
                 storage
 ```
 
-The domain imports no other Dornkirk package. The application layer imports the domain
-and defines the repository protocol it needs. The storage adapter imports application and
-domain types to implement that protocol; domain and application code never import
-storage. Future front ends and adapters reach tournament state through application
-operations and queries rather than through SQLite.
+The domain imports no other Dornkirk package. The rules layer imports only the domain to
+derive standings from immutable tournament snapshots. The application layer imports the
+domain and defines the repository protocol it needs. The storage adapter imports
+application and domain types to implement that protocol; domain and application code
+never import storage. Future front ends and adapters reach tournament state through
+application operations and queries rather than through SQLite.
 
 ## Operations, audit, and versions
 
