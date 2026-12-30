@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+build/
+dist/
+
+# Tool caches and coverage
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Local tournament data
+*.db
+*.db-shm
+*.db-wal
+artifacts/
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
