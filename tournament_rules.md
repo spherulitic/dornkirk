@@ -272,8 +272,8 @@ standings from a tournament snapshot and never stores standings in the tournamen
   entered manually.
 - No ratings are calculated, stored as results, or submitted; the roster rating field is
   informational only.
-- Standings are derived, not persisted. The only persisted audit record of a result is
-  the tournament audit history, and the only cached data is the tournament snapshot
-  itself.
+- Standings are derived on demand and are not stored. Tournament state, including
+  rounds, boards, participants, and outcomes, is persisted in the tournament snapshot,
+  and every successful change is recorded in the audit history.
 - Only the `wespa 0.1` scoring profile is registered. Reports, simulations, and other
   rules profiles are outside this profile.

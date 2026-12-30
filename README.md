@@ -64,7 +64,7 @@ Set up the environment and run the checks:
 
 ```sh
 uv sync --locked
-uv run ruff format .
+uv run ruff format --check .
 uv run ruff check .
 uv run mypy .
 uv run pytest
