@@ -153,7 +153,7 @@ standings from a tournament snapshot and never stores standings in the tournamen
 
 ## Draft pairing generation and provenance
 
-- `pair_round(division_id, round_number, *, strategy, options, context, seed=None)` is the
+- `pair_round(division_id, round_number, strategy, options, *, context, seed=None)` is the
   uniform application operation for generating a draft pairing plan in an in-progress
   tournament. It requires an existing draft round and never creates a round; setup or
   completed tournaments, missing divisions/rounds, and started/completed rounds are refused

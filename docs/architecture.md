@@ -110,7 +110,7 @@ numbers and round-local board numbers, with standalone outcomes keyed by round a
 
 ### Pairing projection, validation, and provenance
 
-`pair_round(division_id, round_number, *, strategy, options, context, seed=None)` is the
+`pair_round(division_id, round_number, strategy, options, *, context, seed=None)` is the
 uniform public operation for existing draft rounds in an in-progress tournament. It
 refuses setup/completed tournaments, missing divisions or rounds, and started/completed
 rounds with existing typed errors, and it never creates a round. Manual, seeded-random, and
