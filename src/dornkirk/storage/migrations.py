@@ -88,6 +88,198 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=2,
+        name="rounds outcomes and player eligibility",
+        statements=(
+            """
+            ALTER TABLE tournament
+                ADD COLUMN default_bye_spread INTEGER NOT NULL DEFAULT 100
+            """,
+            """
+            ALTER TABLE tournament
+                ADD COLUMN default_forfeit_spread INTEGER NOT NULL DEFAULT -100
+            """,
+            """
+            ALTER TABLE players
+                ADD COLUMN status TEXT NOT NULL DEFAULT 'active'
+                    CHECK (status IN ('active', 'withdrawn'))
+            """,
+            """
+            CREATE UNIQUE INDEX players_id_division
+                ON players (id, division_id)
+            """,
+            """
+            CREATE TABLE rounds (
+                division_id TEXT NOT NULL
+                    REFERENCES divisions(id) ON DELETE CASCADE,
+                round_number INTEGER NOT NULL CHECK (round_number > 0),
+                started INTEGER NOT NULL CHECK (started IN (0, 1)),
+                PRIMARY KEY (division_id, round_number)
+            )
+            """,
+            """
+            CREATE TABLE round_participants (
+                division_id TEXT NOT NULL,
+                round_number INTEGER NOT NULL,
+                player_id TEXT NOT NULL,
+                PRIMARY KEY (division_id, round_number, player_id),
+                FOREIGN KEY (division_id, round_number)
+                    REFERENCES rounds(division_id, round_number) ON DELETE CASCADE,
+                FOREIGN KEY (player_id, division_id)
+                    REFERENCES players(id, division_id) ON DELETE CASCADE
+            )
+            """,
+            """
+            CREATE TRIGGER round_participants_require_started
+            BEFORE INSERT ON round_participants
+            WHEN (
+                SELECT started FROM rounds
+                WHERE division_id = NEW.division_id AND round_number = NEW.round_number
+            ) IS NOT 1
+            BEGIN
+                SELECT RAISE(ABORT, 'participants require a started round');
+            END
+            """,
+            """
+            CREATE TRIGGER rounds_keep_participants_when_started
+            BEFORE UPDATE OF started ON rounds
+            WHEN OLD.started = 1 AND NEW.started = 0 AND EXISTS (
+                SELECT 1 FROM round_participants
+                WHERE division_id = OLD.division_id AND round_number = OLD.round_number
+            )
+            BEGIN
+                SELECT RAISE(ABORT, 'a started round with participants cannot become draft');
+            END
+            """,
+            """
+            CREATE TABLE boards (
+                division_id TEXT NOT NULL,
+                round_number INTEGER NOT NULL,
+                board_number INTEGER NOT NULL CHECK (board_number > 0),
+                player_1_id TEXT NOT NULL,
+                player_2_id TEXT NOT NULL,
+                first_player_id TEXT,
+                PRIMARY KEY (division_id, round_number, board_number),
+                FOREIGN KEY (division_id, round_number)
+                    REFERENCES rounds(division_id, round_number) ON DELETE CASCADE,
+                FOREIGN KEY (player_1_id, division_id)
+                    REFERENCES players(id, division_id) ON DELETE CASCADE,
+                FOREIGN KEY (player_2_id, division_id)
+                    REFERENCES players(id, division_id) ON DELETE CASCADE,
+                FOREIGN KEY (first_player_id, division_id)
+                    REFERENCES players(id, division_id) ON DELETE CASCADE,
+                CHECK (player_1_id <> player_2_id),
+                CHECK (
+                    first_player_id IS NULL
+                    OR first_player_id IN (player_1_id, player_2_id)
+                )
+            )
+            """,
+            """
+            CREATE TABLE board_outcomes (
+                division_id TEXT NOT NULL,
+                round_number INTEGER NOT NULL,
+                board_number INTEGER NOT NULL,
+                outcome_type TEXT NOT NULL
+                    CHECK (outcome_type IN ('game', 'bye_forfeit')),
+                score_1 INTEGER,
+                score_2 INTEGER,
+                bye_player_id TEXT,
+                bye_spread INTEGER,
+                forfeit_spread INTEGER,
+                PRIMARY KEY (division_id, round_number, board_number),
+                FOREIGN KEY (division_id, round_number, board_number)
+                    REFERENCES boards(division_id, round_number, board_number)
+                    ON DELETE CASCADE,
+                FOREIGN KEY (bye_player_id, division_id)
+                    REFERENCES players(id, division_id) ON DELETE CASCADE,
+                CHECK (
+                    (
+                        outcome_type = 'game'
+                        AND score_1 IS NOT NULL
+                        AND score_2 IS NOT NULL
+                        AND bye_player_id IS NULL
+                        AND bye_spread IS NULL
+                        AND forfeit_spread IS NULL
+                    )
+                    OR (
+                        outcome_type = 'bye_forfeit'
+                        AND score_1 IS NULL
+                        AND score_2 IS NULL
+                        AND bye_player_id IS NOT NULL
+                        AND bye_spread IS NOT NULL
+                        AND forfeit_spread IS NOT NULL
+                    )
+                )
+            )
+            """,
+            """
+            CREATE TRIGGER board_outcomes_require_started
+            BEFORE INSERT ON board_outcomes
+            WHEN (
+                SELECT started FROM rounds
+                WHERE division_id = NEW.division_id AND round_number = NEW.round_number
+            ) IS NOT 1
+            BEGIN
+                SELECT RAISE(ABORT, 'board outcomes require a started round');
+            END
+            """,
+            """
+            CREATE TRIGGER board_outcomes_require_started_on_update
+            BEFORE UPDATE ON board_outcomes
+            WHEN (
+                SELECT started FROM rounds
+                WHERE division_id = NEW.division_id AND round_number = NEW.round_number
+            ) IS NOT 1
+            BEGIN
+                SELECT RAISE(ABORT, 'board outcomes require a started round');
+            END
+            """,
+            """
+            CREATE TRIGGER board_outcomes_bye_player_on_board
+            BEFORE INSERT ON board_outcomes
+            WHEN NEW.outcome_type = 'bye_forfeit' AND NOT EXISTS (
+                SELECT 1 FROM boards
+                WHERE division_id = NEW.division_id
+                    AND round_number = NEW.round_number
+                    AND board_number = NEW.board_number
+                    AND (player_1_id = NEW.bye_player_id OR player_2_id = NEW.bye_player_id)
+            )
+            BEGIN
+                SELECT RAISE(ABORT, 'bye player must be on the board');
+            END
+            """,
+            """
+            CREATE TRIGGER board_outcomes_bye_player_on_board_on_update
+            BEFORE UPDATE ON board_outcomes
+            WHEN NEW.outcome_type = 'bye_forfeit' AND NOT EXISTS (
+                SELECT 1 FROM boards
+                WHERE division_id = NEW.division_id
+                    AND round_number = NEW.round_number
+                    AND board_number = NEW.board_number
+                    AND (player_1_id = NEW.bye_player_id OR player_2_id = NEW.bye_player_id)
+            )
+            BEGIN
+                SELECT RAISE(ABORT, 'bye player must be on the board');
+            END
+            """,
+            """
+            CREATE TABLE standalone_outcomes (
+                division_id TEXT NOT NULL,
+                round_number INTEGER NOT NULL,
+                player_id TEXT NOT NULL,
+                kind TEXT NOT NULL CHECK (kind IN ('bye', 'forfeit')),
+                spread INTEGER NOT NULL,
+                PRIMARY KEY (division_id, round_number, player_id),
+                FOREIGN KEY (division_id, round_number)
+                    REFERENCES rounds(division_id, round_number) ON DELETE CASCADE,
+                FOREIGN KEY (player_id, division_id)
+                    REFERENCES players(id, division_id) ON DELETE CASCADE
+            )
+            """,
+        ),
+    ),
 )
 
 

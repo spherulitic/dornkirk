@@ -22,13 +22,21 @@ from dornkirk.application.errors import (
 )
 from dornkirk.application.repository import validate_create, validate_save
 from dornkirk.domain import (
+    Board,
+    BoardOutcome,
+    ByeForfeitOutcome,
     Division,
     DivisionId,
     DomainError,
+    GameOutcome,
     Player,
     PlayerDetails,
     PlayerId,
+    PlayerStatus,
+    Round,
     RulesetRef,
+    StandaloneOutcome,
+    StandaloneOutcomeKind,
     Tournament,
     TournamentId,
     TournamentStatus,
@@ -46,6 +54,12 @@ def _configure_connection(connection: sqlite3.Connection) -> None:
     connection.execute("PRAGMA foreign_keys = ON")
     connection.execute("PRAGMA journal_mode = DELETE")
     connection.execute("PRAGMA busy_timeout = 5000")
+
+
+def _require_integer(value: object, field: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{field} must be an integer")
+    return value
 
 
 def _encode_details(entry: AuditEntry) -> str:
@@ -187,6 +201,7 @@ class SqliteTournamentRepository:
                 self._insert_tournament(tournament)
                 self._upsert_divisions(tournament)
                 self._upsert_players(tournament)
+                self._sync_rounds(tournament)
                 self._insert_audit(audit_entry)
                 self._connection.execute("COMMIT")
             except BaseException:
@@ -229,9 +244,10 @@ class SqliteTournamentRepository:
                     audit_entry=audit_entry,
                 )
                 self._update_tournament(tournament)
-                self._delete_missing_children(current, tournament)
                 self._upsert_divisions(tournament)
                 self._upsert_players(tournament)
+                self._sync_rounds(tournament)
+                self._delete_missing_children(current, tournament)
                 self._insert_audit(audit_entry)
                 self._connection.execute("COMMIT")
             except BaseException:
@@ -276,8 +292,9 @@ class SqliteTournamentRepository:
             """
             INSERT INTO tournament (
                 singleton, id, name, ruleset_identifier, ruleset_version,
-                planned_rounds, status, state_version
-            ) VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+                planned_rounds, status, state_version,
+                default_bye_spread, default_forfeit_spread
+            ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 str(tournament.id),
@@ -287,6 +304,8 @@ class SqliteTournamentRepository:
                 tournament.planned_rounds,
                 tournament.status.value,
                 tournament.state_version,
+                tournament.default_bye_spread,
+                tournament.default_forfeit_spread,
             ),
         )
 
@@ -295,7 +314,8 @@ class SqliteTournamentRepository:
             """
             UPDATE tournament
             SET name = ?, ruleset_identifier = ?, ruleset_version = ?,
-                planned_rounds = ?, status = ?, state_version = ?
+                planned_rounds = ?, status = ?, state_version = ?,
+                default_bye_spread = ?, default_forfeit_spread = ?
             WHERE singleton = 1
             """,
             (
@@ -305,6 +325,8 @@ class SqliteTournamentRepository:
                 tournament.planned_rounds,
                 tournament.status.value,
                 tournament.state_version,
+                tournament.default_bye_spread,
+                tournament.default_forfeit_spread,
             ),
         )
 
@@ -343,15 +365,16 @@ class SqliteTournamentRepository:
                 self._connection.execute(
                     """
                     INSERT INTO players (
-                        id, division_id, display_number, name, wespa_id, rating, country
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        id, division_id, display_number, name, wespa_id, rating, country, status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
                         division_id = excluded.division_id,
                         display_number = excluded.display_number,
                         name = excluded.name,
                         wespa_id = excluded.wespa_id,
                         rating = excluded.rating,
-                        country = excluded.country
+                        country = excluded.country,
+                        status = excluded.status
                     """,
                     (
                         str(player.id),
@@ -361,8 +384,222 @@ class SqliteTournamentRepository:
                         details.wespa_id,
                         details.rating,
                         details.country,
+                        player.status.value,
                     ),
                 )
+
+    def _sync_rounds(self, tournament: Tournament) -> None:
+        updated_round_keys = {
+            (str(division.id), round_.number)
+            for division in tournament.divisions
+            for round_ in division.rounds
+        }
+        existing_round_keys = {
+            (str(row[0]), int(row[1]))
+            for row in self._connection.execute(
+                "SELECT division_id, round_number FROM rounds"
+            ).fetchall()
+        }
+        for division_id, round_number in sorted(existing_round_keys - updated_round_keys):
+            self._connection.execute(
+                "DELETE FROM rounds WHERE division_id = ? AND round_number = ?",
+                (division_id, round_number),
+            )
+
+        for division in tournament.divisions:
+            for round_ in division.rounds:
+                self._sync_round(str(division.id), round_)
+
+    def _sync_round(self, division_id: str, round_: Round) -> None:
+        existing_participants = {
+            str(row[0])
+            for row in self._connection.execute(
+                """
+                SELECT player_id FROM round_participants
+                WHERE division_id = ? AND round_number = ?
+                """,
+                (division_id, round_.number),
+            ).fetchall()
+        }
+        desired_participants = (
+            set()
+            if round_.participants is None
+            else {str(player_id) for player_id in round_.participants}
+        )
+        for player_id in sorted(existing_participants - desired_participants):
+            self._connection.execute(
+                """
+                DELETE FROM round_participants
+                WHERE division_id = ? AND round_number = ? AND player_id = ?
+                """,
+                (division_id, round_.number, player_id),
+            )
+
+        self._connection.execute(
+            """
+            INSERT INTO rounds (division_id, round_number, started)
+            VALUES (?, ?, ?)
+            ON CONFLICT(division_id, round_number) DO UPDATE SET
+                started = excluded.started
+            """,
+            (division_id, round_.number, 0 if round_.participants is None else 1),
+        )
+        for player_id in sorted(desired_participants - existing_participants):
+            self._connection.execute(
+                """
+                INSERT INTO round_participants (division_id, round_number, player_id)
+                VALUES (?, ?, ?)
+                """,
+                (division_id, round_.number, player_id),
+            )
+
+        desired_standalone = {
+            str(outcome.player_id): outcome for outcome in round_.standalone_outcomes
+        }
+        existing_standalone = {
+            str(row[0])
+            for row in self._connection.execute(
+                """
+                SELECT player_id FROM standalone_outcomes
+                WHERE division_id = ? AND round_number = ?
+                """,
+                (division_id, round_.number),
+            ).fetchall()
+        }
+        for player_id in sorted(existing_standalone - set(desired_standalone)):
+            self._connection.execute(
+                """
+                DELETE FROM standalone_outcomes
+                WHERE division_id = ? AND round_number = ? AND player_id = ?
+                """,
+                (division_id, round_.number, player_id),
+            )
+        for player_id in sorted(desired_standalone):
+            standalone_outcome = desired_standalone[player_id]
+            self._connection.execute(
+                """
+                INSERT INTO standalone_outcomes (
+                    division_id, round_number, player_id, kind, spread
+                ) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(division_id, round_number, player_id) DO UPDATE SET
+                    kind = excluded.kind,
+                    spread = excluded.spread
+                """,
+                (
+                    division_id,
+                    round_.number,
+                    str(standalone_outcome.player_id),
+                    standalone_outcome.kind.value,
+                    standalone_outcome.spread,
+                ),
+            )
+
+        desired_boards = {board.number: board for board in round_.boards}
+        existing_boards = {
+            int(row[0])
+            for row in self._connection.execute(
+                """
+                SELECT board_number FROM boards
+                WHERE division_id = ? AND round_number = ?
+                """,
+                (division_id, round_.number),
+            ).fetchall()
+        }
+        for board_number in sorted(existing_boards - set(desired_boards)):
+            self._connection.execute(
+                """
+                DELETE FROM boards
+                WHERE division_id = ? AND round_number = ? AND board_number = ?
+                """,
+                (division_id, round_.number, board_number),
+            )
+        for board_number in sorted(desired_boards):
+            board = desired_boards[board_number]
+            self._connection.execute(
+                """
+                INSERT INTO boards (
+                    division_id, round_number, board_number,
+                    player_1_id, player_2_id, first_player_id
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(division_id, round_number, board_number) DO UPDATE SET
+                    player_1_id = excluded.player_1_id,
+                    player_2_id = excluded.player_2_id,
+                    first_player_id = excluded.first_player_id
+                """,
+                (
+                    division_id,
+                    round_.number,
+                    board.number,
+                    str(board.players[0]),
+                    str(board.players[1]),
+                    None if board.first_player_id is None else str(board.first_player_id),
+                ),
+            )
+
+        desired_board_outcomes: dict[int, BoardOutcome] = {}
+        for board in round_.boards:
+            if board.outcome is not None:
+                desired_board_outcomes[board.number] = board.outcome
+        existing_board_outcomes = {
+            int(row[0])
+            for row in self._connection.execute(
+                """
+                SELECT board_number FROM board_outcomes
+                WHERE division_id = ? AND round_number = ?
+                """,
+                (division_id, round_.number),
+            ).fetchall()
+        }
+        for board_number in sorted(existing_board_outcomes - set(desired_board_outcomes)):
+            self._connection.execute(
+                """
+                DELETE FROM board_outcomes
+                WHERE division_id = ? AND round_number = ? AND board_number = ?
+                """,
+                (division_id, round_.number, board_number),
+            )
+        for board_number in sorted(desired_board_outcomes):
+            board_outcome = desired_board_outcomes[board_number]
+            if isinstance(board_outcome, GameOutcome):
+                outcome_type = "game"
+                score_1: int | None = board_outcome.score_1
+                score_2: int | None = board_outcome.score_2
+                bye_player_id: str | None = None
+                bye_spread: int | None = None
+                forfeit_spread: int | None = None
+            else:
+                outcome_type = "bye_forfeit"
+                score_1 = None
+                score_2 = None
+                bye_player_id = str(board_outcome.bye_player_id)
+                bye_spread = board_outcome.bye_spread
+                forfeit_spread = board_outcome.forfeit_spread
+            self._connection.execute(
+                """
+                INSERT INTO board_outcomes (
+                    division_id, round_number, board_number, outcome_type,
+                    score_1, score_2, bye_player_id, bye_spread, forfeit_spread
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(division_id, round_number, board_number) DO UPDATE SET
+                    outcome_type = excluded.outcome_type,
+                    score_1 = excluded.score_1,
+                    score_2 = excluded.score_2,
+                    bye_player_id = excluded.bye_player_id,
+                    bye_spread = excluded.bye_spread,
+                    forfeit_spread = excluded.forfeit_spread
+                """,
+                (
+                    division_id,
+                    round_.number,
+                    board_number,
+                    outcome_type,
+                    score_1,
+                    score_2,
+                    bye_player_id,
+                    bye_spread,
+                    forfeit_spread,
+                ),
+            )
 
     def _insert_audit(self, audit_entry: AuditEntry) -> None:
         try:
@@ -391,7 +628,8 @@ class SqliteTournamentRepository:
         row = self._connection.execute(
             """
             SELECT id, name, ruleset_identifier, ruleset_version,
-                   planned_rounds, status, state_version
+                   planned_rounds, status, state_version,
+                   default_bye_spread, default_forfeit_spread
             FROM tournament
             WHERE singleton = 1
             """
@@ -409,16 +647,56 @@ class SqliteTournamentRepository:
         ).fetchall()
         player_rows = self._connection.execute(
             """
-            SELECT id, division_id, display_number, name, wespa_id, rating, country
+            SELECT id, division_id, display_number, name, wespa_id, rating, country, status
             FROM players
             ORDER BY division_id ASC, display_number ASC
             """
         ).fetchall()
+        round_rows = self._connection.execute(
+            """
+            SELECT division_id, round_number, started
+            FROM rounds
+            ORDER BY division_id ASC, round_number ASC
+            """
+        ).fetchall()
+        participant_rows = self._connection.execute(
+            """
+            SELECT division_id, round_number, player_id
+            FROM round_participants
+            ORDER BY division_id ASC, round_number ASC, player_id ASC
+            """
+        ).fetchall()
+        board_rows = self._connection.execute(
+            """
+            SELECT division_id, round_number, board_number,
+                   player_1_id, player_2_id, first_player_id
+            FROM boards
+            ORDER BY division_id ASC, round_number ASC, board_number ASC
+            """
+        ).fetchall()
+        board_outcome_rows = self._connection.execute(
+            """
+            SELECT division_id, round_number, board_number, outcome_type,
+                   score_1, score_2, bye_player_id, bye_spread, forfeit_spread
+            FROM board_outcomes
+            ORDER BY division_id ASC, round_number ASC, board_number ASC
+            """
+        ).fetchall()
+        standalone_rows = self._connection.execute(
+            """
+            SELECT division_id, round_number, player_id, kind, spread
+            FROM standalone_outcomes
+            ORDER BY division_id ASC, round_number ASC, player_id ASC
+            """
+        ).fetchall()
 
         try:
+            division_ids = {str(division_row[0]) for division_row in division_rows}
             players_by_division: dict[str, list[Player]] = {}
             for player_row in player_rows:
                 division_key = str(player_row[1])
+                if division_key not in division_ids:
+                    raise ValueError(f"player references unknown division {division_key}")
                 details = PlayerDetails(
                     name=str(player_row[3]),
                     wespa_id=(None if player_row[4] is None else str(player_row[4])),
@@ -429,14 +707,170 @@ class SqliteTournamentRepository:
                     id=PlayerId(UUID(str(player_row[0]))),
                     display_number=int(player_row[2]),
                     details=details,
+                    status=PlayerStatus(str(player_row[7])),
                 )
                 players_by_division.setdefault(division_key, []).append(player)
+
+            round_started: dict[tuple[str, int], bool] = {}
+            participants_by_round: dict[tuple[str, int], list[PlayerId]] = {}
+            for round_row in round_rows:
+                division_key = str(round_row[0])
+                if division_key not in division_ids:
+                    raise ValueError(f"round references unknown division {division_key}")
+                key = (
+                    division_key,
+                    _require_integer(round_row[1], "round_number"),
+                )
+                started_value = _require_integer(round_row[2], "started")
+                if started_value not in (0, 1):
+                    raise ValueError(f"round {key} has invalid started value {started_value}")
+                round_started[key] = started_value == 1
+                participants_by_round[key] = []
+
+            for participant_row in participant_rows:
+                key = (
+                    str(participant_row[0]),
+                    _require_integer(participant_row[1], "participant round_number"),
+                )
+                if key not in round_started:
+                    raise ValueError(f"participant references unknown round {key}")
+                participants_by_round[key].append(PlayerId(UUID(str(participant_row[2]))))
+
+            board_specs: dict[
+                tuple[str, int],
+                list[tuple[int, tuple[PlayerId, PlayerId], PlayerId | None]],
+            ] = {}
+            board_keys: set[tuple[str, int, int]] = set()
+            for board_row in board_rows:
+                key = (
+                    str(board_row[0]),
+                    _require_integer(board_row[1], "board round_number"),
+                )
+                if key not in round_started:
+                    raise ValueError(f"board references unknown round {key}")
+                board_number = _require_integer(board_row[2], "board_number")
+                board_key = (key[0], key[1], board_number)
+                if board_key in board_keys:
+                    raise ValueError(f"duplicate board {board_key}")
+                board_keys.add(board_key)
+                players: tuple[PlayerId, PlayerId] = (
+                    PlayerId(UUID(str(board_row[3]))),
+                    PlayerId(UUID(str(board_row[4]))),
+                )
+                first_player_id = (
+                    None if board_row[5] is None else PlayerId(UUID(str(board_row[5])))
+                )
+                board_specs.setdefault(key, []).append((board_number, players, first_player_id))
+
+            outcomes_by_board: dict[tuple[str, int, int], BoardOutcome] = {}
+            for outcome_row in board_outcome_rows:
+                outcome_key = (
+                    str(outcome_row[0]),
+                    _require_integer(outcome_row[1], "outcome round_number"),
+                    _require_integer(outcome_row[2], "outcome board_number"),
+                )
+                if outcome_key in outcomes_by_board:
+                    raise ValueError(f"duplicate outcome for board {outcome_key}")
+                if outcome_key not in board_keys:
+                    raise ValueError(f"board outcome references unknown board {outcome_key}")
+                outcome_type = str(outcome_row[3])
+                board_outcome: BoardOutcome
+                if outcome_type == "game":
+                    if (
+                        outcome_row[4] is None
+                        or outcome_row[5] is None
+                        or outcome_row[6] is not None
+                        or outcome_row[7] is not None
+                        or outcome_row[8] is not None
+                    ):
+                        raise ValueError(f"game outcome for board {outcome_key} has invalid fields")
+                    board_outcome = GameOutcome(
+                        _require_integer(outcome_row[4], "score_1"),
+                        _require_integer(outcome_row[5], "score_2"),
+                    )
+                elif outcome_type == "bye_forfeit":
+                    if (
+                        outcome_row[4] is not None
+                        or outcome_row[5] is not None
+                        or outcome_row[6] is None
+                        or outcome_row[7] is None
+                        or outcome_row[8] is None
+                    ):
+                        raise ValueError(
+                            f"bye/forfeit outcome for board {outcome_key} has invalid fields"
+                        )
+                    board_outcome = ByeForfeitOutcome(
+                        bye_player_id=PlayerId(UUID(str(outcome_row[6]))),
+                        bye_spread=_require_integer(outcome_row[7], "bye_spread"),
+                        forfeit_spread=_require_integer(
+                            outcome_row[8],
+                            "forfeit_spread",
+                        ),
+                    )
+                else:
+                    raise ValueError(
+                        f"board outcome {outcome_key} has unknown type {outcome_type!r}"
+                    )
+                outcomes_by_board[outcome_key] = board_outcome
+
+            standalone_by_round: dict[tuple[str, int], list[StandaloneOutcome]] = {
+                key: [] for key in round_started
+            }
+            for standalone_row in standalone_rows:
+                key = (
+                    str(standalone_row[0]),
+                    _require_integer(
+                        standalone_row[1],
+                        "standalone outcome round_number",
+                    ),
+                )
+                if key not in round_started:
+                    raise ValueError(f"standalone outcome references unknown round {key}")
+                standalone_by_round[key].append(
+                    StandaloneOutcome(
+                        player_id=PlayerId(UUID(str(standalone_row[2]))),
+                        kind=StandaloneOutcomeKind(str(standalone_row[3])),
+                        spread=_require_integer(standalone_row[4], "spread"),
+                    )
+                )
+
+            rounds_by_division: dict[str, list[Round]] = {}
+            consumed_outcome_keys: set[tuple[str, int, int]] = set()
+            for key, started in round_started.items():
+                division_key, round_number = key
+                participant_ids = participants_by_round[key]
+                if not started and participant_ids:
+                    raise ValueError(f"draft round {key} contains participants")
+                boards: list[Board] = []
+                for board_number, players, first_player_id in board_specs.get(key, ()):
+                    board_key = (division_key, round_number, board_number)
+                    loaded_outcome: BoardOutcome | None = outcomes_by_board.get(board_key)
+                    if loaded_outcome is not None:
+                        consumed_outcome_keys.add(board_key)
+                    boards.append(
+                        Board(
+                            number=board_number,
+                            players=players,
+                            first_player_id=first_player_id,
+                            outcome=loaded_outcome,
+                        )
+                    )
+                round_ = Round(
+                    number=round_number,
+                    boards=tuple(boards),
+                    standalone_outcomes=tuple(standalone_by_round[key]),
+                    participants=tuple(participant_ids) if started else None,
+                )
+                rounds_by_division.setdefault(division_key, []).append(round_)
+            if consumed_outcome_keys != set(outcomes_by_board):
+                raise ValueError("a board outcome references a missing board")
 
             divisions = tuple(
                 Division(
                     id=DivisionId(UUID(str(division_row[0]))),
                     name=str(division_row[1]),
                     players=tuple(players_by_division.get(str(division_row[0]), ())),
+                    rounds=tuple(rounds_by_division.get(str(division_row[0]), ())),
                 )
                 for division_row in division_rows
             )
@@ -447,9 +881,14 @@ class SqliteTournamentRepository:
                 planned_rounds=int(row[4]),
                 status=TournamentStatus(str(row[5])),
                 state_version=int(row[6]),
+                default_bye_spread=_require_integer(row[7], "default_bye_spread"),
+                default_forfeit_spread=_require_integer(
+                    row[8],
+                    "default_forfeit_spread",
+                ),
                 divisions=divisions,
             )
-        except (DomainError, TypeError, ValueError) as exc:
+        except (DomainError, KeyError, TypeError, ValueError) as exc:
             raise InvalidTournamentFileError(
                 f"Tournament data in {self._path} is invalid: {exc}"
             ) from exc
