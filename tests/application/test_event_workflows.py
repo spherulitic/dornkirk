@@ -15,6 +15,7 @@ from dornkirk.application import (
 )
 from dornkirk.domain import (
     Board,
+    BoardNotFoundError,
     ByeForfeitOutcome,
     CompletedGameLockedError,
     Division,
@@ -1230,6 +1231,120 @@ def test_reopen_unlocks_operations_preserves_rounds_and_reapplies_completion_gua
     )
     assert final.status is TournamentStatus.COMPLETED
     assert details == {"status": "completed"}
+
+
+def test_withdrawal_from_in_progress_round_preserves_recorded_game_and_awards_opponent_bye() -> (
+    None
+):
+    service, _ = _new_service()
+    tournament, division_id = _populated_started(
+        service,
+        planned_rounds=1,
+        players=("P1", "P2", "P3", "P4", "P5", "P6"),
+    )
+    p1 = _player_named(tournament, "P1").id
+    p2 = _player_named(tournament, "P2").id
+    p3 = _player_named(tournament, "P3").id
+    p4 = _player_named(tournament, "P4").id
+    p5 = _player_named(tournament, "P5").id
+    p6 = _player_named(tournament, "P6").id
+
+    service.create_round(division_id, context=HUMAN)
+    service.set_draft_round(
+        division_id,
+        1,
+        (
+            Board(1, (p1, p2)),
+            Board(2, (p3, p4), first_player_id=p3),
+            Board(3, (p5, p6)),
+        ),
+        context=HUMAN,
+    )
+    service.start_round(division_id, 1, context=HUMAN)
+    service.record_game_result(division_id, 1, 2, 410, 350, context=HUMAN)
+    before = service.get_tournament()
+    assert _round(before, 1).status is RoundStatus.IN_PROGRESS
+    recorded_board_before = _board(before, 1, 2)
+    assert recorded_board_before.outcome == GameOutcome(410, 350)
+
+    withdrawn, details = _mutate(
+        service,
+        "player.withdraw",
+        lambda: service.withdraw_player(p1, context=HUMAN),
+    )
+
+    assert _player_named(withdrawn, "P1").status is PlayerStatus.WITHDRAWN
+    round_after = _round(withdrawn, 1)
+    assert round_after.status is RoundStatus.IN_PROGRESS
+    assert [board.number for board in round_after.boards] == [2, 3]
+    assert _board(withdrawn, 1, 2) == recorded_board_before
+    assert _board(withdrawn, 1, 2).outcome == GameOutcome(410, 350)
+    assert _board(withdrawn, 1, 3).outcome is None
+    assert round_after.standalone_outcomes == (
+        StandaloneOutcome(p2, StandaloneOutcomeKind.BYE, 100),
+    )
+    assert round_after.participants == tuple(sorted((p2, p3, p4, p5, p6), key=str))
+
+    assert details["player_id"] == str(p1)
+    assert details["division_id"] == str(division_id)
+    assert details["before_status"] == "active"
+    assert details["after_status"] == "withdrawn"
+    assert details["opponents_get_bye"] is True
+    assert details["affected_rounds"] == (
+        f"round=1;before_status=in_progress;after_status=in_progress;"
+        f"before_participants={_participants_text(p1, p2, p3, p4, p5, p6)};"
+        f"after_participants={_participants_text(p2, p3, p4, p5, p6)}",
+    )
+    assert details["removed_boards"] == (
+        f"round=1;board=1;players={p1},{p2};first=none;outcome=none",
+    )
+    assert details["removed_standalone_outcomes"] == ()
+    assert details["awarded_byes"] == (f"round=1;player={p2};kind=bye;spread=100",)
+
+    standings = service.get_division_standings(division_id)
+    assert _standing_row(standings, p2).points == Decimal("1")
+    assert _standing_row(standings, p2).spread == 100
+    assert _standing_row(standings, p3).points == Decimal("1")
+    assert _standing_row(standings, p3).spread == 60
+    assert _standing_row(standings, p4).points == Decimal("0")
+    assert _standing_row(standings, p4).spread == -60
+    assert _standing_row(standings, p1).points == Decimal("0")
+    assert _standing_row(standings, p1).spread == 0
+
+
+def test_make_up_game_between_unpaired_players_is_refused_without_changes() -> None:
+    service, _ = _new_service()
+    tournament, division_id = _populated_started(service, planned_rounds=1)
+    p1 = _player_named(tournament, "Alice").id
+    p2 = _player_named(tournament, "Bob").id
+    p3 = _player_named(tournament, "Cara").id
+    p4 = _player_named(tournament, "Dan").id
+
+    service.create_round(division_id, context=HUMAN)
+    service.set_draft_round(
+        division_id,
+        1,
+        (),
+        (
+            StandaloneOutcome(p1, StandaloneOutcomeKind.BYE, 100),
+            StandaloneOutcome(p2, StandaloneOutcomeKind.FORFEIT, -100),
+            StandaloneOutcome(p3, StandaloneOutcomeKind.BYE, 100),
+            StandaloneOutcome(p4, StandaloneOutcomeKind.FORFEIT, -100),
+        ),
+        context=HUMAN,
+    )
+    started = service.start_round(division_id, 1, context=HUMAN)
+    assert _round(started, 1).boards == ()
+    assert _round(started, 1).status is RoundStatus.COMPLETED
+
+    snapshot = service.get_tournament()
+    history = service.audit_history()
+    with pytest.raises(BoardNotFoundError) as exc_info:
+        service.record_make_up_game(division_id, 1, 1, 400, 300, context=HUMAN)
+    assert exc_info.value.division_id == division_id
+    assert exc_info.value.round_number == 1
+    assert exc_info.value.board_number == 1
+    _assert_unchanged(service, snapshot, history)
 
 
 def test_event_day_workflows_and_reopen_refuse_invalid_lifecycle_states() -> None:
