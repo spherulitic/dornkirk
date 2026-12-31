@@ -9,8 +9,9 @@ behavior.
 - **The engine is authoritative.** The LLM will interpret requests and explain results.
   It does not calculate scores, standings, ratings, or pairings, and it does not write
   tournament data directly.
-- **The engine does not require an LLM.** Domain, application, storage, rules, and future
-  simulation tests run without a model provider.
+- **The engine does not require an LLM.** Domain, application, storage, rules, pairing,
+  tournament-plan, CLI, and simulation code/tests run without a model provider or terminal
+  UI.
 - **A tournament is a local record.** Each tournament is stored in one SQLite database
   file (schema version 4) that can be copied, archived, and inspected independently.
 - **Changes are explicit and attributable.** Every successful mutation records who or
@@ -29,10 +30,11 @@ behavior.
 | `rules` | Implemented | Pure, versioned scoring profiles and derived division standings. Imports only `domain`; no I/O. Currently registers `wespa 0.1`. |
 | `storage` | Implemented | One-file SQLite repository at schema version 4, transactional migrations, prepared-plan/schedule persistence, audit persistence, constraint enforcement, and optimistic version checks. |
 | `pairing` | Implemented | Self-contained pure pairing contracts, shared validation, canonical request serialization, and baseline manual, seeded-random, and round-robin strategies. Imports only the standard library and its own package. |
-| `reports` | Planned | Deterministic pairing sheets, standings, and printable or machine-readable artifacts. |
-| `simulation` | Planned | Deterministic tournament lab/event simulation built on application operations without a model provider. |
-| `assistant` | Planned | LLM provider integration that turns natural language into application queries or proposed operations. |
-| `tui` | Planned | The first interactive Textual front end. |
+| `simulation` | Implemented | Deterministic test-only simulation lab: versioned scenarios, seed derivation, dummy/scripted results, runner over E6 proposals, invariant checks, deterministic run JSON/HTML artifacts, and batch mode with reproducible failure summaries. Uses only application operations and the real SQLite adapter through the runner; no model provider. |
+| `cli` | Implemented | Headless stdlib argparse entry point (`python -m dornkirk.cli`) for real `prepare`, isolated simulation `run`/`simulate`, and seed-list/range `batch` commands with clear output safety and exit codes. |
+| `reports` | Planned | Deterministic pairing sheets, standings, and printable or machine-readable artifacts (E9). Simple simulation inspection HTML exists in `simulation`, not final print-quality reporting. |
+| `assistant` | Planned | LLM provider integration that turns natural language into application queries or proposed operations (E7). |
+| `tui` | Planned | The first interactive Textual front end (E8). |
 
 The `pairing` package is self-contained. It uses its own frozen request/result types and
 diagnostics and has no dependency on the domain model, rules, storage, application layer,
@@ -46,15 +48,18 @@ re-pairs players automatically after withdrawals, corrections, or other event-da
 ## Dependency direction
 
 ```text
-tui / assistant (planned)
-          |
-          v
+tui / assistant (planned)        cli (implemented)
+          |                          |
+          v                          v
      application ---> rules ---> domain
        |  |                        ^
        |  +-----------> pairing    |
        |             (self-contained)
        |
        +-----------> storage ------+
+                            ^
+                            |
+                       simulation (runner/artifacts)
 ```
 
 - `domain` imports no other Dornkirk package.
@@ -70,6 +75,14 @@ tui / assistant (planned)
   canonical serialization/emission), and defines the repository protocol it needs.
 - `storage` imports `application` and `domain` types to implement that protocol. Domain,
   rules, pairing, and application code never import storage.
+- `simulation` drives `application` through the same proposal/query contract as any other
+  client, uses `domain`/`rules`/`pairing`/`tournament_plan` types, and uses the real
+  SQLite adapter through the runner when writing run databases. Pure scenario/seed/dummy/
+  PRNG modules avoid ambient randomness, clocks, filesystem I/O, network, LLM, and TUI
+  dependencies; simulation artifacts never write SQLite directly.
+- `cli` is a thin stdlib adapter over `application`, `simulation`, `storage`, and
+  `tournament_plan`: `prepare` uses the normal proposal flow with human attribution while
+  `run`/`batch` invoke the deterministic simulation artifact APIs.
 - Future front ends and adapters reach tournament state through application operations
   and queries rather than through SQLite.
 
@@ -170,7 +183,10 @@ the original provenance atomically with the tournament: format version, canonica
 JSON, matching SHA-256 digest, immutable player-key to `PlayerId` mapping, and immutable
 division-key to `DivisionId` mapping. Live schedule defaults are domain
 `DivisionPairingSchedule`/`RoundPairingPolicy` values keyed by division ID and positive
-round number with strategy identifier/version and canonical JSON-object options. Both are
+round number with strategy identifier/version and canonical JSON-object options. These
+entries are defaults for each division/round, not enforcement rules: runtime round-level
+or game-level overrides remain possible through explicit operations and audit, and actual
+pairing provenance is recorded per round. Both prepared provenance and schedule are
 optional fields on the immutable `Tournament` aggregate (empty/`None` for manually created
 tournaments), so all existing snapshot/replace operations preserve them; division
 removal explicitly drops that division's schedule entry, adding a division leaves it
@@ -314,9 +330,81 @@ distinct: unknown operation, invalid operation input, ambiguous/not-found refere
 unknown/stale proposal, missing/denied confirmation, domain/lifecycle failures, and
 `PairingError` diagnostics are never flattened into generic validation strings.
 
-The auto-confirm handler is the integration point for a future automated runner; the
-E4 simulation runner, E7 LLM provider/tool loop, and E8 TUI are not implemented yet and
-are expected to build on this same proposal/client contract.
+The auto-confirm handler is the integration point shared by the implemented E4 simulation
+runner and future automated clients; the E7 LLM provider/tool loop and E8 TUI are not
+implemented yet and are expected to build on this same proposal/client contract.
+
+### Simulation lab, artifacts, batch, and CLI (E4.3/E4.4)
+
+The E4 simulation package is a test-only lab built on the same application/E6 proposal
+contract as interactive clients. A `SimulationScenario` (scenario version 1, TOML or JSON)
+is deliberately separate from a `TournamentPlan`: it carries only the required integer
+`master_seed`, optional `dummy_results.rating_influence` in `[0.0, 1.0]`, and optional
+sorted `scripted_results` overrides keyed by plan-local division/round/board (with optional
+ordered player keys). Scenarios are never persisted in real tournament state. Seed
+derivation (version 1) hashes a domain-separated compact JSON payload with SHA-256 and
+masks derived pairing/dummy seeds to 63 bits so they always fit SQLite signed 64-bit
+INTEGER provenance. The pinned SplitMix64 simulation PRNG (version 1) and dummy-result
+algorithm (version 1) generate deterministic game scores, including draws, negative scores,
+and optional rating influence, with scripted overrides taking precedence.
+
+`SimulationRunner`/`run_simulation` prepares a fresh tournament through the normal
+`prepare_tournament` proposal, starts it, and plays rounds in round-major/division-display
+order using only `create_round`, `pair_round`, `start_round`, `record_game_result`, and
+`complete_tournament` proposals. It uses a deterministic clock (fixed UTC start plus one
+second per call), deterministic IDs, deterministic proposal IDs, automated attribution, and
+`AutoConfirmHandler` for `CONFIRM` operations. Fixed plan paired-random seeds take
+precedence over derived seeds. After each completed division round and at final completion,
+reusable invariant checks (`check_round_invariants`, `check_tournament_invariants`,
+`check_standings_invariants`, `derive_and_check_standings`) verify pairings, participants,
+outcomes, provenance, plan consistency, completion, and standings. Failures stop that run,
+are recorded as structured `SimulationFailure` values with phase/operation/location/seed/
+diagnostics/error type, and never bypass validation or persist malformed partial state;
+the underlying repository still holds only normally committed operations. A failure before
+prepare leaves no tournament row; with a database path the SQLite file is still a valid
+schema-v4 file (empty or partial).
+
+Artifacts (`simulation.artifacts`) are deterministic and never write the database:
+`run_simulation_to_artifacts` creates a fresh output directory (absent or empty existing;
+existing non-empty/file/symlink paths are refused before writing), lets the runner create
+`tournament.db` through the SQLite repository, and writes `run.json` (artifact schema
+version 1) plus a self-contained `report.html` (inline CSS, stdlib HTML escaping, no
+scripts/external assets). `run.json` captures artifact/plan/scenario/seed-derivation/dummy/
+PRNG/runner/tournament-schema versions, canonical plan mapping/canonical JSON/digest,
+scenario metadata, master/derived seeds, prepared/effective plan summaries, persisted
+schedule, divisions/players, rounds/boards/orientation/byes/outcomes/pairing provenance
+including input snapshot and SHA-256, recorded results with sources/seeds, derived
+standings, executed proposals, audit history, structured failures, flattened pairing
+diagnostics, invariant results, and summary/status. `artifact_json_value` safely converts
+UUIDs/domain IDs/enums/dataclasses/MappingProxy/audit/diagnostic values with sorted keys.
+Failed/pre-prepare runs serialize safely; JSON/HTML are written even when a run fails or
+the database could not be created. The same plan/scenario/seed/versions through the
+deterministic runner yield identical logical SQLite state and byte-identical `run.json` and
+`report.html` (raw SQLite bytes are not promised). Run artifacts add no tables to the
+schema-v4 tournament database.
+
+Batch mode (`simulation.batch.run_batch`) runs each explicit seed in a fresh
+`seed-<seed>` directory. Each run replaces the scenario's `master_seed` with the requested
+seed while preserving dummy/scripted configuration; fixed plan seeds still win for pairing.
+Failures do not stop later seeds. The root gets deterministic `batch.json` (artifact schema
+version 1) with plan/scenario metadata, requested seeds, counts, relative per-run paths and
+statuses, and structured failure locations/diagnostics, plus a simple self-contained
+`batch_report.html` linking per-run reports. `ok` is false and the CLI returns nonzero when
+any run failed. Seed specs accept explicit lists and inclusive ranges (`1,2,3`, `1-5`).
+
+The `cli` package exposes `python -m dornkirk.cli` with `prepare`, `run` (alias `simulate`),
+and `batch`. `prepare` validates a TOML/JSON plan before creating anything, refuses an
+existing target, creates a fresh real SQLite file, and executes the `prepare_tournament`
+proposal with human operator attribution; prepare failures remove the newly created target
+and sidecars so no malformed/partial file remains. `run`/`simulate` load plan+scenario
+(TOML or JSON), generate one artifact directory, and return nonzero for a failed
+simulation. `batch` parses seeds before creating the root, continues remaining seeds, and
+returns nonzero if any failed. Exit codes are 0 success, 1 validation/operation/simulation
+failure, and 2 argparse usage errors, with usage/help handled before filesystem writes.
+
+The runnable examples `examples/lab_plan.toml` and `examples/lab_scenario.toml` exercise
+rating grouping, odd-field byes, manual/seeded-random/round-robin schedule defaults,
+scripted and dummy results, and artifact generation through the CLI.
 
 ## Tournament and round lifecycle
 
@@ -484,6 +572,13 @@ and schedule rows are synchronized using natural-key upserts/selective deletes s
 unchanged schedule/mapping rows keep SQLite row identity, and clearing a plan removes its
 mapping rows before nulling tournament columns.
 
+E4 simulation does not add schema tables either: scenarios, dummy/scripted configuration,
+derived seeds, invariant results, and run/batch summaries live only in output artifacts
+(`run.json`, `report.html`, `batch.json`, `batch_report.html`). Simulation operations
+persist only normal tournament state, rounds, outcomes, and audit history inside
+`tournament.db` through the runner/application/SQLite repository path. A prepared real
+tournament database is still a single portable schema-v4 file with no artifact sidecars.
+
 Writes use explicit transactions that commit tournament rows and the matching audit entry
 atomically or roll everything back. `validate_save` checks the expected state version, the
 single-version increment, tournament identity, and that the audit entry version matches
@@ -559,9 +654,30 @@ history. A future multi-user service will be the single writer for a tournament 
   pairing diagnostics), and persisted actor/source/`proposal_id` audit details compared
   across close/reopen. It also checks that session-scoped proposal IDs are unknown after
   restart while old plans still fail stale.
-- Future WESPA Swiss pairing (E5), reports/simulation (E4), UI/LLM work (E7-E8), and
-  interchange (E9) will be tested with deterministic scenarios and invariant checks.
-  Automated tournaments and simulations will drive the same application operations and
-  proposal contract as interactive clients, using `AutoConfirmHandler` with automated
-  attribution. Assistant behavior will have a separate evaluation corpus for
+- Simulation tests cover scenario TOML/JSON parsing/validation, seed derivation, pinned
+  PRNG/dummy known answers, invariant checks for valid/corrupt states, runner end-to-end
+  multi-policy runs over in-memory and SQLite repositories, deterministic IDs/clock/
+  proposals, plan validation failures, pairing/domain/invariant failure atomicity, and
+  import boundaries (stdlib/Dornkirk only; pure modules avoid ambient randomness/IO/clock).
+  Artifact/batch tests cover `artifact_json_value`, deterministic `run.json`/`report.html`
+  and `batch.json`/`batch_report.html`, required evidence fields, SQLite logical equality,
+  pre-prepare/partial failure safety, output/target refusal, seed-spec parsing, per-seed
+  master-seed override with preserved dummy/scripted config, failure continuation with
+  reproducible context, and no direct database writes.
+- CLI tests cover `python -m dornkirk.cli` prepare validation/attribution/existing-target
+  refusal/failure cleanup, run/simulate artifacts and failed-run exit codes, batch
+  success/failure/exit codes, JSON and TOML inputs, invalid seed specs, help/usage without
+  filesystem side effects, and existing-output safety.
+- The E4 acceptance test drives the CLI end to end against real SQLite files: real prepare
+  with schema-v4 plan provenance/effective export and copy/reopen single-file handoff; a
+  multi-round, multi-division simulation with manual/random/round-robin schedules,
+  odd-field byes, scripted/dummy results, orientation, provenance, standings, audit, and
+  DB/JSON/HTML artifacts; same-seed reproducibility and valid batch seeds in separate
+  directories with deterministic summaries; a reproducible pairing-capacity failure batch
+  that continues all seeds, records seed/division/round/diagnostics, exits nonzero, and
+  leaves no bypassed/malformed state; output/target safety refusal; and execution of the
+  runnable example files.
+- Future WESPA Swiss pairing/KOTH (E5/future), reports/interchange (E9), and UI/LLM work
+  (E7-E8) will use deterministic scenarios, invariant checks, and the same application/
+  proposal contract. Assistant behavior will have a separate evaluation corpus for
   interpretation, clarification, and proposed operations.

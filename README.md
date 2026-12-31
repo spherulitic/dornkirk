@@ -8,8 +8,9 @@ module, and eventually a natural-language TUI backed by an LLM.
 
 ## Status
 
-The headless E1-E3 engine is implemented for `RulesetRef("wespa", "0.1")`. Through the
-public application API and a single SQLite tournament file, a client can:
+The headless E1-E4 engine and E6 proposal/confirmation workflow are implemented for
+`RulesetRef("wespa", "0.1")`. Through the public application API, a headless stdlib CLI,
+and a single SQLite tournament file, a client can:
 
 - create a tournament, configure its ruleset, format, divisions, roster, and default
   bye/forfeit spreads during setup, then start it with locked setup configuration;
@@ -61,23 +62,46 @@ public application API and a single SQLite tournament file, a client can:
   result/version with `already_executed=True`), while proposal-executed audit entries
   record bound actor/source and structured `proposal_id` details;
 - close, copy, and reopen the SQLite tournament file without losing tournament state,
-  pairing provenance, standings inputs, or audit history.
+  pairing provenance, standings inputs, or audit history;
+- run the E4 deterministic simulation lab over any valid plan/scenario: `SimulationRunner`
+  drives only normal E6 proposals with deterministic IDs/clock/proposal IDs and automated
+  attribution, scripted overrides, seeded dummy results, and reusable invariant checks;
+- generate deterministic artifacts for one run into a fresh output directory: portable
+  `tournament.db` (produced by the runner), versioned `run.json`, and a self-contained
+  `report.html` with inline CSS and escaped text; run a seed list/range in batch mode with
+  per-seed directories, `batch.json`, `batch_report.html`, continued execution after
+  failures, and reproducible structured failure locations;
+- drive all of this headlessly with `python -m dornkirk.cli` (`prepare`, `run`/`simulate`,
+  `batch`) using only the standard library and installed package code.
 
 Remaining limitations:
 
-- The WESPA Swiss pairing algorithm is not implemented. `pair_round` provides only the
-  baseline manual, seeded-random, and round-robin strategies, and rounds must be created
-  explicitly before pairing; Dornkirk never re-pairs automatically after withdrawals,
-  corrections, repairs, or other event-day changes.
-- Reports, simulation tools, the TUI, and the LLM/assistant interface are not implemented.
-  The auto-confirm confirmation handler is the runner-facing mechanism for future
-  automated execution, but the E4 simulation runner itself is not implemented.
+- The WESPA Swiss pairing algorithm and other future strategies (for example KOTH) are not
+  implemented (E5/future). `pair_round` and plan schedules provide only the baseline
+  manual, seeded-random, and round-robin strategies, and rounds must be created explicitly
+  before pairing; Dornkirk never re-pairs automatically after withdrawals, corrections,
+  repairs, or other event-day changes.
+- Reports/print-quality output and interchange (E9), the Textual TUI (E8), and the
+  LLM/assistant provider and tool loop (E7) are not implemented. The auto-confirm
+  confirmation handler is the shared mechanism used by the implemented E4 simulation
+  runner and future automated/assistant clients.
+- The E4 simulation lab is test-only: `prepare` is the real-life setup step and its plan
+  provenance/schedule live in the real tournament database, while simulation scenarios
+  (master seed, dummy options, scripted overrides) are never persisted as real tournament
+  semantics. Simulation results enter a run database only through normal application
+  operations and audit entries; the real tournament database has no simulation-recipe
+  tables.
+- Fixed `seeded_random` plan seeds are accepted as arbitrary Python integers by the pairing
+  PRNG, but persisted round provenance stores the seed in SQLite as a signed 64-bit
+  integer. Derived simulation pairing seeds are masked to 63 bits (safe), and fixed plan
+  seeds used in run artifacts should be kept within `-2**63..2**63 - 1`.
 - Ratings are not calculated, persisted as results, or submitted to WESPA; roster ratings
   are informational only. Prize rankings are not implemented, and standings are derived
   on demand rather than stored.
 - `wespa 0.1` is the only registered scoring/standings profile. Other ruleset references
   may be stored on a tournament during setup but cannot produce standings.
-- A tournament file is managed by one repository/service writer at a time.
+- A tournament file is managed by one repository/service writer at a time. Simulation
+  artifacts use one fresh output directory per run; existing non-empty paths are refused.
 
 See [tournament_rules.md](tournament_rules.md) for the authoritative `wespa 0.1` rules
 profile and [docs/architecture.md](docs/architecture.md) for the module boundaries.
@@ -115,7 +139,21 @@ uv run python examples/headless_tournament.py /tmp/dornkirk-tournament.db
 uv run python examples/pairing.py /tmp/dornkirk-pairing.db
 ```
 
-Generated `*.db` tournament files are ignored and must not be committed.
+Run the E4 example plan and scenario through the headless CLI:
+
+```sh
+rm -rf /tmp/dornkirk-e4
+mkdir -p /tmp/dornkirk-e4
+uv run python -m dornkirk.cli prepare examples/lab_plan.toml \
+  --database /tmp/dornkirk-e4/real-tournament.db
+uv run python -m dornkirk.cli run examples/lab_plan.toml examples/lab_scenario.toml \
+  --output /tmp/dornkirk-e4/run
+uv run python -m dornkirk.cli batch examples/lab_plan.toml examples/lab_scenario.toml \
+  --seeds 1-3 --output /tmp/dornkirk-e4/batch
+```
+
+Generated `*.db` tournament files and artifact output directories (`artifacts/`,
+`.dornkirk/`) are ignored and must not be committed.
 
 ## Headless usage
 
@@ -213,7 +251,10 @@ Prepared provenance is stored as `PreparedPlan` (domain value object): plan form
 version, canonical plan JSON, its SHA-256 digest, immutable plan-local player-key to
 `PlayerId` mapping, and immutable division-key to `DivisionId` mapping. Live schedule
 defaults are stored as `DivisionPairingSchedule`/`RoundPairingPolicy` value objects per
-division and round. All existing mutations preserve this plan state automatically.
+division and round. Schedules are per-division/per-round defaults, not enforcement rules:
+later round-level or game-level overrides remain possible through explicit operations/audit,
+and actual pairing strategy provenance is recorded on each round. All existing mutations
+preserve this plan state automatically.
 Setup renames, reorders, player edits/moves/renumbering, and removals update
 authoritative tournament state while leaving the original prepared provenance intact;
 removing a player also keeps the provenance mapping intact. Removing a division deletes
@@ -234,6 +275,126 @@ counts, or manual tournaments). No policies are invented. `view.export_toml()` /
 `emit_plan_toml`; incomplete/empty/unexportable views raise typed
 `TournamentPlanExportError` with actionable reasons. Malformed stored schedule options are
 reported as typed `TournamentPlanDerivationError`.
+
+### Simulation lab, artifacts, batch, and CLI (E4.3/E4.4)
+
+The E4 scenario is separate from the real tournament plan and is test-only. A scenario
+TOML or JSON document (`scenario_version = 1`) contains the required integer
+`master_seed`, optional `[dummy_results]` with `rating_influence` in `[0.0, 1.0]`, and
+optional `[[scripted_results]]` entries (`division`, `round`, `board`, `score_1`,
+`score_2`, optional ordered `players = [key1, key2]`) targeting plan-local keys and
+boards. Unknown fields and duplicate targets are rejected by `parse_scenario_toml`,
+`parse_scenario_json`, and `load_scenario_toml`.
+
+`SimulationRunner` / `run_simulation(plan, scenario, ...)` prepares a fresh tournament
+through the normal `prepare_tournament` proposal, starts it, then plays every planned round
+in round-major/division-display order using only `ProposalClient` operations:
+`create_round`, `pair_round`, `start_round`, `record_game_result`, and
+`complete_tournament`. It uses a deterministic clock (2020-01-01T12:00:00Z plus one second
+per call), deterministic tournament/division/player IDs, deterministic proposal IDs
+(`sim-proposal-000001`, ...), `ChangeSource.AUTOMATED` attribution, and
+`AutoConfirmHandler` for `CONFIRM` policies. Manual options resolve plan-local keys to
+domain player IDs; a fixed plan `seeded_random` seed takes precedence, otherwise the
+pairing seed is derived from the master seed (`derive_pairing_seed`, 63-bit SQLite-safe).
+Dummy results are deterministic per board (`derive_dummy_seed` + pinned SplitMix64 PRNG,
+version 1) and scripted overrides take precedence. Every completed round, final completion,
+and derived standings are checked by reusable invariant functions before success. Failures
+stop that run immediately, preserve structured phase/operation/location/seed/diagnostics/
+error-type details, and never bypass proposal validation or persist malformed state; a
+partial run leaves a valid SQLite file containing only completed normal operations.
+
+Artifact APIs in `dornkirk.simulation`:
+
+- `run_simulation_to_artifacts(plan, scenario, output_directory)` runs one simulation and
+  writes `tournament.db` (created by the runner through the real SQLite repository),
+  `run.json`, and `report.html` into a fresh output directory. The output directory may
+  not exist or may be an existing empty directory; an existing file/symlink/non-empty
+  directory raises `ArtifactOutputError` before writing.
+- `write_run_artifacts(result, output_directory)` writes only JSON/HTML for an already-run
+  result and refuses to overwrite existing `run.json`/`report.html`; it never writes the
+  database.
+- `build_run_artifact`, `serialize_run_json`, `run_artifact_to_json`, `render_run_html`,
+  and `render_run_report_html` expose deterministic serialization/HTML helpers.
+  `artifact_json_value` safely converts UUIDs, domain IDs, enums, dataclasses,
+  `MappingProxyType`, decimals, timestamps, audit values, diagnostics, and nested
+  structures to stable JSON-compatible data.
+
+Reproducibility: the same plan, scenario, master seed, and implementation/version constants
+through the deterministic runner produce identical logical tournament state, pairings,
+seeds, results, standings, audit history, and byte-identical `run.json` and `report.html`
+(and identical `batch.json`/`batch_report.html` for the same seeds, since batch paths are
+relative). There is no wall-clock-dependent metadata in run artifacts; SQLite logical state
+is deterministic, while raw SQLite file bytes are not promised to be byte-identical across
+environments/SQLite versions.
+
+`run.json` uses artifact schema version 1 (`kind = "dornkirk.simulation.run"`) and contains
+the run status/summary, plan canonical mapping/snapshot and digest, scenario metadata,
+master and derived pairing/dummy seeds, ruleset/plan/scenario/seed-derivation/dummy/PRNG/
+runner/tournament-schema versions, prepared and effective plan summaries, persisted
+schedule, divisions/players, every round's boards/orientation/byes/standalone outcomes/
+pairing provenance (ruleset, strategy/version, seed, input snapshot and SHA-256),
+recorded game results with sources/seeds, derived standings, executable proposal records,
+audit history, structured failures, flattened pairing diagnostics, and invariant check
+results. Failed/pre-prepare runs still serialize safely; when the runner can create the
+database it is a valid empty or partial schema-v4 file, and if repository creation itself
+fails the database may be absent while JSON/HTML still report failure.
+
+`report.html` is one self-contained file with inline CSS, stdlib HTML escaping, no
+JavaScript, and no external assets. It shows summary, plan/participants/schedule,
+rounds/boards/results/provenance, standings, seeds, persisted schedule/proposals/audit
+history, failures/diagnostics, and invariant results, including safe empty states for
+failed/partial/zero-round runs.
+
+Batch mode (`run_batch(plan, scenario, seeds, output_root)`) runs each requested seed in a
+fresh `seed-<seed>` directory. For each run the requested seed replaces
+`scenario.master_seed` while preserving `dummy_results` and `scripted_results`; a fixed
+seeded-random seed in the plan still wins for pairing, and derived pairing/dummy seeds
+come from the run's master seed. A failing run does not stop later seeds. `batch.json`
+(artifact schema version 1, `kind = "dornkirk.simulation.batch"`) records plan/scenario
+metadata, the seed-override policy, requested seeds, counts, per-run status, relative
+artifact paths, and structured failures with seed/division/round/board/diagnostics;
+`batch_report.html` is a simple human summary with links to per-run reports. `run_batch`
+returns `ok = False` when any seed failed; artifact paths are relative so the summary is
+deterministic across output roots. Public batch helpers also include `parse_seed_spec`,
+`build_batch_artifact`, `batch_artifact_to_json`, `render_batch_html`, and
+`prepare_output_directory`.
+
+#### Headless CLI
+
+`python -m dornkirk.cli` (also available as `dornkirk.cli:main`) uses only argparse and
+installed package code:
+
+```sh
+# Real setup-stage database from a plan, human operator attribution, refuses existing target:
+uv run python -m dornkirk.cli prepare examples/lab_plan.toml \
+  --database /tmp/dornkirk-e4/real.db
+
+# One deterministic run with DB/JSON/HTML artifacts (alias: simulate):
+uv run python -m dornkirk.cli run examples/lab_plan.toml examples/lab_scenario.toml \
+  --output /tmp/dornkirk-e4/run
+
+# Seed list or inclusive ranges into per-seed directories plus batch.json:
+uv run python -m dornkirk.cli batch examples/lab_plan.toml examples/lab_scenario.toml \
+  --seeds 1-5 --output /tmp/dornkirk-e4/batch
+```
+
+`prepare` validates the plan before creating anything, rejects an existing target (and
+missing parent), creates a fresh real SQLite file, and runs `prepare_tournament` through
+`ProposalClient` with `ChangeSource.HUMAN` and actor `local-director` / `Tournament
+Director` by default (`--actor-id`/`--actor-name` override). On prepare failure after file
+creation it closes and removes the new target and sidecars so no malformed/partial file is
+left behind. `run`/`simulate` accept TOML or JSON scenarios (and plan JSON as well as
+TOML), write artifacts even for failed simulations, print failure locations, and exit
+nonzero. `batch` continues remaining seeds and exits nonzero if any failed. Exit codes are
+`0` success, `1` validation/operation/simulation failure (including any failed batch run),
+and `2` argparse usage errors; help/usage parsing happens before any filesystem writes.
+
+The runnable example files are [examples/lab_plan.toml](examples/lab_plan.toml) (6 players,
+rating grouping into two 3-player odd-field divisions, 3 rounds with manual, seeded-random,
+and round-robin defaults) and [examples/lab_scenario.toml](examples/lab_scenario.toml)
+(dummy rating influence plus scripted win and draw overrides). They can also be loaded via
+`load_plan_toml` / `load_scenario_toml`; `dornkirk.simulation` and the CLI are tested by
+unit, CLI, and acceptance suites against temporary SQLite files.
 
 ### Registry, previews, and proposals
 
@@ -354,11 +515,17 @@ Runnable examples:
   two-round tournament with `wespa 0.1`, prints standings, and persists the audit history.
 - [examples/pairing.py](examples/pairing.py) pairs three rounds with manual, seeded-random,
   and round-robin strategies, prints boards/byes, and persists provenance and audit history.
+- [examples/lab_plan.toml](examples/lab_plan.toml) and
+  [examples/lab_scenario.toml](examples/lab_scenario.toml) are runnable E4 plan/scenario
+  files demonstrating rating grouping, odd-field byes, all three baseline strategies,
+  scripted results, and dummy results through `python -m dornkirk.cli`.
 
 ```sh
 uv run python examples/headless_setup.py /tmp/dornkirk-setup.db
 uv run python examples/headless_tournament.py /tmp/dornkirk-tournament.db
 uv run python examples/pairing.py /tmp/dornkirk-pairing.db
+uv run python -m dornkirk.cli run examples/lab_plan.toml examples/lab_scenario.toml \
+  --output /tmp/dornkirk-e4-example-run
 ```
 
 ### Tournament files and schema
@@ -389,9 +556,18 @@ journal mode and foreign keys, so a cleanly closed tournament is one portable fi
 can be copied and reopened; failed writes roll back both state and audit entry, and saves
 against a stale state version are refused.
 
-The examples and the end-to-end E1 setup, E2 tournament, E3 pairing, and E6
-proposal/confirmation workflows are exercised by the test suite, including persisted
-acceptance scenarios using real SQLite files.
+Schema version 4 remains the current tournament-file schema; E4 simulation artifacts do
+not add or migrate tournament schema tables. A run directory adds `run.json` (schema
+version 1), self-contained `report.html`, and a batch root adds `batch.json` (schema
+version 1) plus `batch_report.html`; the runner writes the real SQLite file only through
+normal application/proposal operations, never by direct writes.
+
+The examples and the end-to-end E1 setup, E2 tournament, E3 pairing, E4 plan/prepare/
+simulation/artifact/batch/CLI, and E6 proposal/confirmation workflows are exercised by the
+test suite, including persisted acceptance scenarios using real SQLite files. Unit tests
+also cover deterministic serialization/HTML safety, batch seed parsing/master-seed
+overrides/failure continuation, CLI prepare/run/batch exit codes and output safety, and
+execution of the E4 example files against temporary directories.
 
 ## Architecture
 

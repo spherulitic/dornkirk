@@ -52,3 +52,11 @@ class ScriptedResultTargetError(SimulationError):
             f"{board_number} expects players {expected_players!r} but the board has "
             f"{actual_players!r}."
         )
+
+
+class ArtifactOutputError(SimulationError):
+    """A simulation artifact output location could not be used safely.
+
+    Raised before writing any artifact when a requested output directory is an
+    existing non-empty path, an existing file, or otherwise unsafe to populate.
+    """

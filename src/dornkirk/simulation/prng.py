@@ -18,6 +18,7 @@ Algorithm specification (simulation PRNG version 1):
   modulo bias is introduced. A bound of 1 consumes no stream output.
 """
 
+PRNG_VERSION = 1
 MASK_64 = (1 << 64) - 1
 _GAMMA = 0x9E3779B97F4A7C15
 _MIX_1 = 0xBF58476D1CE4E5B9
