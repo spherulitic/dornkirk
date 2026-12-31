@@ -278,6 +278,7 @@ def test_e6_headless_proposal_workflow_persists_attribution_and_idempotency(tmp_
         _unchanged(service, snapshot, history, clock, clock_before)
 
         start_result = client.execute(start_proposal.proposal_id, handler=AutoConfirmHandler())
+        assert not start_result.already_executed
         assert start_result.state_version == snapshot.state_version + 1
         assert start_result.tournament.status.value == "in_progress"
         assert clock.calls == clock_before + 1
@@ -427,7 +428,7 @@ def test_e6_headless_proposal_workflow_persists_attribution_and_idempotency(tmp_
         history = service.audit_history()
         clock_before = clock.calls
         repeated = client.confirm(start_proposal.proposal_id, handler=DenyConfirmationHandler())
-        assert repeated.already_executed
+        assert repeated.already_executed is True
         assert repeated.tournament == start_result.tournament
         assert repeated.state_version == start_result.state_version
         assert repeated.audit_entry == start_result.audit_entry

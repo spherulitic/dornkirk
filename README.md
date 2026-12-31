@@ -214,6 +214,7 @@ from pathlib import Path
 from dornkirk.application import (
     Actor,
     AddDivisionInput,
+    AddPlayerInput,
     AutoConfirmHandler,
     ChangeSource,
     CreateTournamentInput,
@@ -223,7 +224,7 @@ from dornkirk.application import (
     StartTournamentInput,
     TournamentService,
 )
-from dornkirk.domain import RulesetRef
+from dornkirk.domain import PlayerDetails, RulesetRef
 from dornkirk.storage import SqliteTournamentRepository
 
 human = RequestContext(Actor("director", "Tournament Director"), ChangeSource.HUMAN)
@@ -240,8 +241,18 @@ with SqliteTournamentRepository.create_file(Path("/tmp/dornkirk-proposals.db")) 
     )
     preview = client.preview(created.proposal_id)  # no writes or clock reads
     routine = client.execute(created.proposal_id)  # policy NONE: no handler needed
-    client.execute(
+    division = client.execute(
         client.create_proposal("add_division", AddDivisionInput("Open"), context=human).proposal_id
+    )
+    client.execute(
+        client.create_proposal(
+            "add_player",
+            AddPlayerInput(
+                division_id=division.tournament.divisions[0].id,
+                details=PlayerDetails("Alice Example"),
+            ),
+            context=human,
+        ).proposal_id
     )
     deliberate = client.create_proposal("start_tournament", StartTournamentInput(), context=human)
     # Denial raises ConfirmationDeniedError and writes nothing:
