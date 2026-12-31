@@ -36,11 +36,11 @@ from dornkirk.application import (
     ProposalGroupPreview,
     ProposalPreview,
     RecordGameResultInput,
+    RemovePlayerInput,
     RepositoryInvariantError,
     RequestContext,
     RoundRobinOptions,
     SeededRandomOptions,
-    StartTournamentInput,
     TournamentNotFoundError,
     TournamentService,
     UnknownGroupItemError,
@@ -682,7 +682,7 @@ def test_group_confirmation_policy_none_and_confirm_handlers() -> None:
 
     # Aggregate policy is CONFIRM if any accepted item requires confirmation.
     confirm_service, _, confirm_clock, _ = _new_service()
-    confirm_tournament, confirm_division, _ = _populated(confirm_service)
+    confirm_tournament, confirm_division, confirm_player_ids = _populated(confirm_service)
     confirm_client = ProposalClient(
         confirm_service,
         proposal_id_factory=FixedProposalIds(),
@@ -697,7 +697,7 @@ def test_group_confirmation_policy_none_and_confirm_handlers() -> None:
                     details=confirmed_player("Erin"),
                 ),
             ),
-            OperationRequest("start_tournament", StartTournamentInput()),
+            OperationRequest("remove_player", RemovePlayerInput(confirm_player_ids[0])),
         ],
         context=HUMAN,
     )
@@ -713,7 +713,7 @@ def test_group_confirmation_policy_none_and_confirm_handlers() -> None:
     assert missing.value.group_id == confirm_group.group_id
     assert missing.value.proposal_id == confirm_group.group_id
     assert missing.value.operation == "proposal_group"
-    assert missing.value.operations == ("add_player", "start_tournament")
+    assert missing.value.operations == ("add_player", "remove_player")
     assert confirm_service.get_tournament() == snapshot
     assert confirm_service.audit_history() == history
     assert confirm_clock.calls == clock_before
@@ -751,23 +751,23 @@ def test_group_confirmation_policy_none_and_confirm_handlers() -> None:
 
     # CONFIRM-approved single-item group and AutoConfirmHandler both work.
     single_service, _, single_clock, _ = _new_service()
-    _populated(single_service)
+    _, _, single_player_ids = _populated(single_service)
     single_client = ProposalClient(single_service)
     single_group = single_client.create_group(
-        [OperationRequest("start_tournament", StartTournamentInput())],
+        [OperationRequest("remove_player", RemovePlayerInput(single_player_ids[0]))],
         context=AUTOMATED,
     )
     assert single_group.confirmation_policy is ConfirmationPolicy.CONFIRM
     assert len(single_group.items) == 1
     single_result = single_client.run_group(
-        [OperationRequest("start_tournament", StartTournamentInput())],
+        [OperationRequest("remove_player", RemovePlayerInput(single_player_ids[1]))],
         context=AUTOMATED,
         handler=AutoConfirmHandler(),
     )
     assert single_result.ok
     assert single_result.actor == AUTOMATED.actor
     assert single_result.source is ChangeSource.AUTOMATED
-    assert single_service.get_tournament().status.value == "in_progress"
+    assert len(single_service.get_tournament().divisions[0].players) == 3
     assert single_clock.calls > 0
 
 
@@ -1200,12 +1200,12 @@ def test_run_group_convenience_and_single_proposal_semantics_remain_unchanged() 
 
 def test_confirm_group_after_state_change_requires_handler_then_reports_stale_items() -> None:
     service, _, clock, _ = _new_service()
-    _, division_id, _ = _populated(service)
+    _, division_id, player_ids = _populated(service)
     client = ProposalClient(service, proposal_id_factory=FixedProposalIds())
     group = client.create_group(
         [
             OperationRequest("add_player", AddPlayerInput(division_id, confirmed_player("Erin"))),
-            OperationRequest("start_tournament", StartTournamentInput()),
+            OperationRequest("remove_player", RemovePlayerInput(player_ids[0])),
         ],
         context=HUMAN,
     )

@@ -30,6 +30,7 @@ from dornkirk.application import (
     ProposalClient,
     ProposalError,
     ProposalPreview,
+    RemovePlayerInput,
     RequestContext,
     SeededRandomOptions,
     StaleProposalError,
@@ -294,9 +295,13 @@ def test_routine_policy_executes_without_invoking_supplied_handler_and_reuses_pr
 
 def test_deliberate_policy_requires_handler_and_denial_leaves_proposal_executable() -> None:
     service, _, clock, _ = _new_service()
-    _populated(service)
+    _, _, player_ids = _populated(service)
     client = ProposalClient(service, proposal_id_factory=FixedProposalIds())
-    proposal = client.create_proposal("start_tournament", StartTournamentInput(), context=HUMAN)
+    proposal = client.create_proposal(
+        "remove_player",
+        RemovePlayerInput(player_id=player_ids[0]),
+        context=HUMAN,
+    )
     assert proposal.confirmation_policy is ConfirmationPolicy.CONFIRM
     snapshot = service.get_tournament()
     history = service.audit_history()
@@ -306,7 +311,7 @@ def test_deliberate_policy_requires_handler_and_denial_leaves_proposal_executabl
         client.execute(proposal.proposal_id)
     assert isinstance(missing.value, ProposalError)
     assert missing.value.proposal_id == proposal.proposal_id
-    assert missing.value.operation == "start_tournament"
+    assert missing.value.operation == "remove_player"
     assert service.get_tournament() == snapshot
     assert service.audit_history() == history
     assert clock.calls == clock_before
@@ -335,7 +340,7 @@ def test_deliberate_policy_requires_handler_and_denial_leaves_proposal_executabl
     assert handler.previews == [proposal.preview, proposal.preview]
     assert clock.calls == clock_before + 1
     entry = service.audit_history()[-1]
-    assert entry.operation == "tournament.start"
+    assert entry.operation == "player.remove"
     assert entry.actor == HUMAN.actor
     assert entry.source is ChangeSource.HUMAN
     assert entry.details[-1] == ("proposal_id", proposal.proposal_id)
@@ -362,9 +367,13 @@ def test_auto_confirm_handler_supports_automated_runner_context() -> None:
 
 def test_executing_completed_proposal_is_idempotent_and_skips_handler() -> None:
     service, _, clock, _ = _new_service()
-    _, division_id, _ = _populated(service)
+    _, _division_id, player_ids = _populated(service)
     client = ProposalClient(service)
-    proposal = client.create_proposal("start_tournament", StartTournamentInput(), context=HUMAN)
+    proposal = client.create_proposal(
+        "remove_player",
+        RemovePlayerInput(player_id=player_ids[0]),
+        context=HUMAN,
+    )
     handler = RecordingHandler()
     first = client.execute(proposal.proposal_id, handler=handler)
     history = service.audit_history()
@@ -390,7 +399,7 @@ def test_executing_completed_proposal_is_idempotent_and_skips_handler() -> None:
     assert clock.calls == clock_after_first
 
     # Even after later changes, the original recorded outcome/version is returned.
-    service.create_round(division_id, context=HUMAN)
+    service.add_division("Intermediate", context=HUMAN)
     advanced = service.get_tournament()
     advanced_history = service.audit_history()
     clock_after_direct = clock.calls
@@ -405,9 +414,13 @@ def test_executing_completed_proposal_is_idempotent_and_skips_handler() -> None:
 
 def test_stale_proposal_is_rejected_without_writes_handler_call_or_clock_read() -> None:
     service, _, clock, _ = _new_service()
-    _populated(service)
+    _, _, player_ids = _populated(service)
     client = ProposalClient(service)
-    proposal = client.create_proposal("start_tournament", StartTournamentInput(), context=HUMAN)
+    proposal = client.create_proposal(
+        "remove_player",
+        RemovePlayerInput(player_id=player_ids[0]),
+        context=HUMAN,
+    )
     service.reconfigure_tournament(default_bye_spread=75, context=HUMAN)
     current = service.get_tournament()
     history = service.audit_history()
@@ -421,7 +434,7 @@ def test_stale_proposal_is_rejected_without_writes_handler_call_or_clock_read() 
     assert isinstance(error, ProposalError)
     assert not isinstance(error, StaleStateError)
     assert error.proposal_id == proposal.proposal_id
-    assert error.operation == "start_tournament"
+    assert error.operation == "remove_player"
     assert error.base_state_version == proposal.base_state_version
     assert error.current_state_version == current.state_version
     assert error.base_tournament_id == proposal.base_tournament_id

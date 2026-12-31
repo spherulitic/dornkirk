@@ -695,7 +695,7 @@ def test_live_evaluation_harness_uses_mock_transport_fake_provider_and_redacts_m
     first_body = json.loads(transport.requests[0].body.decode("utf-8"))
     assert first_body["stream"] is False
     assert "tools" in first_body
-    assert len(first_body["tools"]) == 49
+    assert len(first_body["tools"]) == 50
 
     # A non-matching model response fails the flexible proposal expectation.
     failing_provider = OpenAICompatibleProvider(

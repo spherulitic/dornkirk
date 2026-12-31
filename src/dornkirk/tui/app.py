@@ -28,6 +28,7 @@ from dornkirk.tui.session import (
     AssistantStatus,
     ConversationTurn,
     DisconnectedAssistant,
+    HudFocus,
     PendingActionOutcome,
     PendingFailureReview,
     PendingReviewItem,
@@ -59,13 +60,16 @@ Navigation
            containing report.html) in the system browser/handler
   q        Quit
 
-Conversation (c focuses the input; Enter sends)
+Conversation (default mode; c focuses the input; Enter sends)
   c        Focus the conversation input when an assistant is available
+  Esc      Leave chat mode for the HUD/command keys below
+  m        Open the command menu for the non-chat actions
   Enter    Send the typed message (send happens off the UI event loop;
            busy/progress is shown; failures and structured errors display)
   d        Open the hidden Assistant debug view with full tool-call and
            structured-result details for the latest turn (Esc closes)
-  Your messages are shown in blue in the full-width chat.
+  Your messages are shown in blue in the full-width chat; the chat scrolls
+  to the newest message automatically and assistant actions update the HUD.
   The conversation pane shows assistant prose, clarification candidates,
   pending proposal/group IDs (press v to review/confirm/reject), and errors.
   History is memory-only and reset when a tournament is opened/closed.
@@ -297,12 +301,15 @@ class DornkirkTuiApp(App[None]):
     }
     #help-title { text-style: bold; height: auto; }
     #help-text { height: auto; }
-    #assistant-debug-screen, #candidate-dialog {
+    #assistant-debug-screen, #candidate-dialog, #command-menu-dialog {
         padding: 1 2;
         background: $surface;
     }
-    #assistant-debug-title, #candidate-title { text-style: bold; height: auto; }
-    #assistant-debug-subtitle, #candidate-subtitle {
+    #assistant-debug-title, #candidate-title, #command-menu-title {
+        text-style: bold;
+        height: auto;
+    }
+    #assistant-debug-subtitle, #candidate-subtitle, #command-menu-subtitle {
         color: $text-muted;
         height: auto;
         margin-top: 1;
@@ -322,8 +329,8 @@ class DornkirkTuiApp(App[None]):
         border: solid $primary;
         background: $surface;
     }
-    #candidate-list { height: auto; max-height: 12; margin-top: 1; }
-    #candidate-hint { color: $text-muted; height: auto; margin-top: 1; }
+    #candidate-list, #command-menu-list { height: auto; max-height: 14; margin-top: 1; }
+    #candidate-hint, #command-menu-hint { color: $text-muted; height: auto; margin-top: 1; }
     #score-screen, #pending-screen {
         padding: 1 2;
         background: $surface;
@@ -419,6 +426,17 @@ class DornkirkTuiApp(App[None]):
         except Exception:
             return
         shell.refresh_from_session()
+
+    def apply_hud_focus(self, focus: HudFocus, *, status: str | None = None) -> None:
+        """Apply assistant/pending HUD focus to the shell without changing data."""
+
+        if not self.session.is_open:
+            return
+        try:
+            shell = self._root().query_one(ShellPane)
+        except Exception:
+            return
+        shell.apply_hud_focus(focus, status=status)
 
     def try_open(self, path: str) -> str | None:
         """Open a path from a pane; returns an error message on failure."""
@@ -854,6 +872,68 @@ class AssistantDebugScreen(ModalScreen[None]):
             self.action_close_screen()
 
     def action_close_screen(self) -> None:
+        self.dismiss(None)
+
+
+class CommandMenuScreen(ModalScreen[str | None]):
+    """Discoverable command menu for non-chat TUI actions."""
+
+    BINDINGS: ClassVar[list[BindingEntry]] = [
+        Binding("escape", "close_menu", "Close", priority=True),
+        Binding("m", "close_menu", "Close", show=False, priority=True),
+    ]
+
+    _COMMANDS: ClassVar[tuple[tuple[str, str], ...]] = (
+        ("roster", "1  Roster"),
+        ("pairings", "2  Pairings"),
+        ("results", "3  Results"),
+        ("standings", "4  Standings"),
+        ("score_entry", "e  Score entry"),
+        ("pending", "v  Pending review"),
+        ("refresh", "r  Refresh from snapshot"),
+        ("debug", "d  Assistant debug (tool calls / results)"),
+        ("artifact", "b  Open configured artifact externally"),
+        ("help", "?  Help"),
+        ("open_other", "o  Close tournament / open or create another"),
+        ("quit", "q  Quit"),
+    )
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="command-menu-dialog"):
+            yield Static("Commands", id="command-menu-title", markup=False)
+            yield Static(
+                "Choose a non-chat action. Press Escape to return to chat.",
+                id="command-menu-subtitle",
+                markup=False,
+            )
+            yield OptionList(
+                *(Option(label, id=command) for command, label in self._COMMANDS),
+                id="command-menu-list",
+            )
+            yield Static(
+                "Use Up/Down and Enter to run a command.",
+                id="command-menu-hint",
+                markup=False,
+            )
+            with Horizontal(classes="button-row"):
+                yield Button("Close (Esc)", id="command-menu-close")
+
+    def on_mount(self) -> None:
+        option_list = self.query_one("#command-menu-list", OptionList)
+        option_list.focus()
+        if option_list.option_count:
+            option_list.highlighted = 0
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        event.stop()
+        self.dismiss(event.option.id)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "command-menu-close":
+            event.stop()
+            self.action_close_menu()
+
+    def action_close_menu(self) -> None:
         self.dismiss(None)
 
 
@@ -1572,7 +1652,10 @@ class PendingReviewScreen(ModalScreen[None]):
     def _after_outcome(self, outcome: PendingActionOutcome) -> None:
         self.last_outcome = outcome
         app = _tui_app(self)
-        app.refresh_shell()
+        if outcome.hud_focus is not None:
+            app.apply_hud_focus(outcome.hud_focus)
+        else:
+            app.refresh_shell()
         self._load_reviews(
             select_index=self._selected_index,
             message=_format_outcome_text(outcome),
@@ -1650,12 +1733,25 @@ class ShellPane(Vertical):
         self._view = "roster"
         self._status = "Ready."
         self._conversation_busy = False
+        self._chat_mode = True
+        self._focused_board_number: int | None = None
 
     @property
     def conversation_busy(self) -> bool:
         """Whether a conversation worker is currently running."""
 
         return self._conversation_busy
+
+    def _update_mode_hint(self) -> None:
+        title = self.query_one("#conversation-title", Static)
+        if self._chat_mode:
+            title.update("Chat mode — type a message (Esc for HUD/commands; m menu)")
+        else:
+            title.update("Command mode — c chat, m menu, 1-4 views, e scores, v pending")
+
+    def _scroll_conversation_to_end(self) -> None:
+        scroll = self.query_one("#conversation-scroll", VerticalScroll)
+        scroll.scroll_end(animate=False)
 
     def compose(self) -> ComposeResult:
         yield Static(id="context-bar", markup=False)
@@ -1718,7 +1814,20 @@ class ShellPane(Vertical):
         if input_widget.disabled:
             self._set_status(f"Assistant unavailable: {session.assistant_status}")
             return
+        self._chat_mode = True
         input_widget.focus()
+        self._update_mode_hint()
+
+    def leave_chat(self) -> None:
+        """Leave chat mode for HUD/command keyboard shortcuts."""
+
+        self._chat_mode = False
+        table = self.query_one("#data-table", DataTable)
+        if table.display:
+            table.focus()
+        else:
+            self.screen.set_focus(None)
+        self._update_mode_hint()
 
     def focus_primary(self) -> None:
         table = self.query_one("#data-table", DataTable)
@@ -1788,8 +1897,29 @@ class ShellPane(Vertical):
                     f"{len(turn.query_artifacts)} query artifact(s).{suffix}"
                 )
             session.status_note = self._status
-        self._render_conversation()
-        self.refresh_from_session(status=self._status)
+        if turn is not None and turn.hud_focus is not None:
+            self.apply_hud_focus(turn.hud_focus, status=self._status)
+        else:
+            self._render_conversation()
+            self.refresh_from_session(status=self._status)
+
+    def apply_hud_focus(self, focus: HudFocus, *, status: str | None = None) -> None:
+        """Select the HUD view/division/round for assistant activity without data writes."""
+
+        session = _tui_app(self).session
+        if not session.apply_hud_focus(focus):
+            return
+        self._view = focus.view
+        self._focused_board_number = focus.board_number
+        self._render_shell(status=status)
+        if focus.view == "pairings" and focus.board_number is not None:
+            table = self.query_one("#data-table", DataTable)
+            for index in range(table.row_count):
+                row = table.get_row_at(index)
+                if row and str(row[0]) == str(focus.board_number):
+                    table.move_cursor(row=index, animate=False)
+                    break
+        self._focused_board_number = None
 
     def open_debug(self) -> None:
         app = _tui_app(self)
@@ -1849,11 +1979,21 @@ class ShellPane(Vertical):
         self.query_one("#conversation-log", Static).update(
             _format_conversation_log(session.conversation_turns)
         )
+        self.call_after_refresh(self._scroll_conversation_to_end)
 
     def activate(self) -> None:
         session = _tui_app(self).session
         self._status = session.status_note
+        self._chat_mode = session.conversation_available
         self._render_shell()
+        input_widget = self.query_one("#assistant-input", Input)
+        if self._chat_mode and not input_widget.disabled:
+            input_widget.focus()
+        else:
+            table = self.query_one("#data-table", DataTable)
+            if table.display:
+                table.focus()
+        self._update_mode_hint()
 
     def show_view(self, view: str) -> None:
         if view not in VIEW_NAMES:
@@ -1908,6 +2048,9 @@ class ShellPane(Vertical):
             self._render_results()
         elif self._view == "standings":
             self._render_standings()
+        input_widget = self.query_one("#assistant-input", Input)
+        if self._chat_mode and not input_widget.disabled and self.app.screen is self.screen:
+            input_widget.focus()
 
     def _set_status(self, message: str) -> None:
         self._status = message
@@ -2162,6 +2305,7 @@ class DornkirkRootScreen(Screen[None]):
         Binding("s", "score_entry", "Scores", show=False),
         Binding("v", "pending_reviews", "Pending"),
         Binding("c", "focus_conversation", "Chat"),
+        Binding("m", "command_menu", "Menu"),
         Binding("d", "assistant_debug", "Debug"),
         Binding("b", "open_artifact", "Artifacts"),
         Binding("[", "previous_division", "Prev division"),
@@ -2274,6 +2418,32 @@ class DornkirkRootScreen(Screen[None]):
         if self._shortcut_allowed():
             self.query_one(ShellPane).open_debug()
 
+    def action_command_menu(self) -> None:
+        if self._shortcut_allowed():
+            self._tui_app().push_screen(CommandMenuScreen(), self._run_command_menu)
+
+    def _run_command_menu(self, command: str | None) -> None:
+        if command is None or not self._shortcut_allowed():
+            return
+        if command in VIEW_NAMES:
+            self.action_show_view(command)
+        elif command == "score_entry":
+            self.action_score_entry()
+        elif command == "pending":
+            self.action_pending_reviews()
+        elif command == "refresh":
+            self.action_refresh()
+        elif command == "debug":
+            self.action_assistant_debug()
+        elif command == "artifact":
+            self.action_open_artifact()
+        elif command == "help":
+            self.action_help()
+        elif command == "open_other":
+            self.action_open_other()
+        elif command == "quit":
+            self.action_quit_app()
+
     def action_open_artifact(self) -> None:
         if self._shortcut_allowed():
             self.query_one(ShellPane).open_artifact()
@@ -2341,7 +2511,7 @@ class DornkirkRootScreen(Screen[None]):
         if self._mode == "create":
             self.query_one(CreatePane).go_back()
         elif self._mode == "shell" and self._typing_in_text_field():
-            self.query_one(ShellPane).focus_primary()
+            self.query_one(ShellPane).leave_chat()
 
     def action_quit_app(self) -> None:
         if not self._typing_in_text_field():

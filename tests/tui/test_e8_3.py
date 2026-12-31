@@ -42,6 +42,7 @@ from dornkirk.tui import (
 )
 from dornkirk.tui.app import (
     AssistantDebugScreen,
+    CommandMenuScreen,
     DornkirkRootScreen,
     DornkirkTuiApp,
     PendingReviewScreen,
@@ -591,8 +592,13 @@ def test_app_assistant_dock_visible_and_full_width_at_compact_size(
             assert scroll.region.height >= 4
             assert log.region.height >= 1
             assert log.region.y < region.y
-            # Structured tool-call details are hidden until explicitly requested.
+            # Chat mode is the default; structured tool-call details are hidden.
+            assert app.focused is input_widget
+            assert "Chat mode" in static_text(shell.query_one("#conversation-title", Static))
             assert not list(shell.query("#assistant-artifacts"))
+            await _press(pilot, "escape")
+            assert app.focused is not input_widget
+            assert "Command mode" in static_text(shell.query_one("#conversation-title", Static))
             await _press(pilot, "d")
             assert isinstance(app.screen, AssistantDebugScreen)
             await _press(pilot, "escape")
@@ -835,6 +841,8 @@ def test_app_conversation_pending_confirm_reject_no_provider_calls_and_refresh(
             assert f"version: {version_before + 1}" in _text(app, "#context-bar")
             await _press(pilot, "escape")
             assert f"version: {version_before + 1}" in _text(app, "#context-bar")
+            assert _text(app, "#view-title") == "Pairings"
+            assert session.selected_round_number == 1
 
             # Second proposal is rejected via UI; no state/version/audit or model call.
             version_before_reject = session.tournament.state_version
@@ -1254,11 +1262,104 @@ def test_help_documents_conversation_and_artifact_shortcuts(tmp_path: Path) -> N
             await pilot.pause()
             await _press(pilot, "?")
             help_text = static_text(app.screen.query_one("#help-text", Static))
-            assert "Conversation (c focuses the input; Enter sends)" in help_text
+            assert "Conversation (default mode; c focuses the input; Enter sends)" in help_text
             assert "b        Open the configured artifact path" in help_text
             assert "E8.3" not in help_text
             assert "conversation arrives" not in help_text.lower()
             assert "DORNKIRK_LLM_API_KEY" in help_text
             await _press(pilot, "escape")
+
+    asyncio.run(scenario())
+
+
+def test_app_default_chat_query_focus_hud_command_menu_and_preserved_focus(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "conversation.db"
+    create_conversation_fixture(path)
+    tournament = _read_tournament(path)
+    division = _division(tournament)
+    turns = [
+        _tool_turn(
+            _call(
+                "round-1",
+                "query_get_round",
+                {"division_id": str(division.id), "round_number": 1},
+            )
+        ),
+        _final("Here are the pairings for round 1."),
+        _tool_turn(
+            _call(
+                "focus-standings",
+                "focus_hud",
+                {"view": "standings", "division_id": str(division.id)},
+            )
+        ),
+        _final("Showing the standings."),
+    ]
+
+    async def scenario() -> None:
+        provider = _SequenceProvider(turns)
+        session = TournamentSession(
+            assistant=AssistantSessionGateway(provider=provider),
+        )
+        app = DornkirkTuiApp(session=session, startup_path=path)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            shell = _shell(app)
+            input_widget = shell.query_one("#assistant-input", Input)
+            assert app.focused is input_widget
+            version_before = session.tournament.state_version
+            audit_before = session.service.audit_history()
+            assert static_text(shell.query_one("#view-title", Static)) == "Roster"
+
+            await _send_message(pilot, app, shell, "Show me pairings for round 1.")
+            assert static_text(shell.query_one("#view-title", Static)) == "Pairings"
+            assert session.selected_round_number == 1
+            assert session.tournament.state_version == version_before
+            assert session.service.audit_history() == audit_before
+            assert app.focused is input_widget
+
+            await _send_message(pilot, app, shell, "Show me the standings.")
+            assert static_text(shell.query_one("#view-title", Static)) == "Standings"
+            assert session.selected_round_number == 1
+            assert session.tournament.state_version == version_before
+            assert session.service.audit_history() == audit_before
+            assert app.focused is input_widget
+
+            # Escape leaves chat mode; the command menu exposes non-chat actions.
+            await _press(pilot, "escape")
+            assert app.focused is not input_widget
+            await _press(pilot, "m")
+            assert isinstance(app.screen, CommandMenuScreen)
+            await _press(pilot, "enter")
+            assert isinstance(app.screen, DornkirkRootScreen)
+            assert static_text(shell.query_one("#view-title", Static)) == "Roster"
+
+    asyncio.run(scenario())
+
+
+def test_app_chat_auto_scrolls_to_newest_message(tmp_path: Path) -> None:
+    path = tmp_path / "conversation.db"
+    create_conversation_fixture(path)
+    turns = [_final(f"Assistant response {index}.") for index in range(8)]
+
+    async def scenario() -> None:
+        provider = _SequenceProvider(turns)
+        session = TournamentSession(
+            assistant=AssistantSessionGateway(provider=provider),
+        )
+        app = DornkirkTuiApp(session=session, startup_path=path)
+        async with app.run_test(size=(80, 20)) as pilot:
+            await pilot.pause()
+            shell = _shell(app)
+            for index in range(8):
+                await _send_message(pilot, app, shell, f"Message {index}")
+            scroll = shell.query_one("#conversation-scroll", VerticalScroll)
+            assert scroll.max_scroll_y > 0
+            assert scroll.scroll_y >= scroll.max_scroll_y - 1
+            log = static_text(shell.query_one("#conversation-log", Static))
+            assert "Message 7" in log
+            assert "Assistant response 7." in log
 
     asyncio.run(scenario())

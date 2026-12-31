@@ -473,8 +473,9 @@ def test_e8_complete_tui_workflow_acceptance(tmp_path: Path) -> None:
             initial_version = session.tournament.state_version
             initial_audit_count = len(session.service.audit_history())
 
-            # 0. Browse structured views before any mutation.
+            # 0. Browse structured views before any mutation (leaving default chat mode).
             assert _text(app, "#view-title") == "Roster"
+            await _press(pilot, "escape")
             await _press(pilot, "2")
             assert _text(app, "#view-title") == "Pairings"
             assert "Round 1 (in_progress)" in _text(app, "#view-subtitle")
@@ -514,6 +515,7 @@ def test_e8_complete_tui_workflow_acceptance(tmp_path: Path) -> None:
             assert "Alice" in structured
             assert session.tournament.state_version == initial_version
             assert len(session.service.audit_history()) == initial_audit_count
+            assert _text(app, "#view-title") == "Standings"
 
             # 2. Natural-language single proposal: faithful preview + reject (no writes).
             await _send(pilot, app, "Record round 1 board 1 as 450-380.")
@@ -536,6 +538,8 @@ def test_e8_complete_tui_workflow_acceptance(tmp_path: Path) -> None:
             await _press(pilot, "escape")
 
             # 3. Direct fast score entry and correction via keyboard modal.
+            await _press(pilot, "2")
+            assert _text(app, "#view-title") == "Pairings"
             await _press(pilot, "e")
             assert isinstance(app.screen, ScoreEntryScreen)
             score_screen = app.screen

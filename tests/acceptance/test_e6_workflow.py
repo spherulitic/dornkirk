@@ -13,9 +13,7 @@ from dornkirk.application import (
     AuditHistoryInput,
     AutoConfirmHandler,
     ChangeSource,
-    ConfirmationDeniedError,
     ConfirmationPolicy,
-    ConfirmationRequiredError,
     CreateRoundInput,
     CreateTournamentInput,
     DenyConfirmationHandler,
@@ -259,25 +257,18 @@ def test_e6_headless_proposal_workflow_persists_attribution_and_idempotency(tmp_
         assert unknown_proposal.value.proposal_id == "missing-proposal"
         _unchanged(service, snapshot, history, clock, clock_before)
 
-        # Deliberate confirmation: missing handler and denial write nothing; later
-        # approval executes once with exactly one mutation and audit entry.
+        # Starting is non-destructive and uses ConfirmationPolicy.NONE: no handler is
+        # required, and the proposal executes once with exactly one audit entry.
         start_proposal = client.create_proposal(
             "start_tournament", StartTournamentInput(), context=HUMAN
         )
         start_preview = client.preview(start_proposal.proposal_id)
-        assert start_preview.confirmation_policy is ConfirmationPolicy.CONFIRM
+        assert start_preview.confirmation_policy is ConfirmationPolicy.NONE
         assert start_preview.base_state_version == snapshot.state_version
         assert start_preview.target_state_version == snapshot.state_version + 1
         assert clock.calls == clock_before
 
-        with pytest.raises(ConfirmationRequiredError):
-            client.execute(start_proposal.proposal_id)
-        _unchanged(service, snapshot, history, clock, clock_before)
-        with pytest.raises(ConfirmationDeniedError):
-            client.execute(start_proposal.proposal_id, handler=DenyConfirmationHandler())
-        _unchanged(service, snapshot, history, clock, clock_before)
-
-        start_result = client.execute(start_proposal.proposal_id, handler=AutoConfirmHandler())
+        start_result = client.execute(start_proposal.proposal_id)
         assert not start_result.already_executed
         assert start_result.state_version == snapshot.state_version + 1
         assert start_result.tournament.status.value == "in_progress"

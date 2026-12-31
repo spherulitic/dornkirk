@@ -291,7 +291,6 @@ def test_end_to_end_multi_policy_sqlite_run_and_determinism(tmp_path: Path) -> N
     ]
     deliberate = {
         "mark_player_new_unrated",
-        "start_tournament",
         "start_round",
         "complete_tournament",
     }
@@ -752,7 +751,6 @@ def test_deliberate_operations_use_auto_confirm_handler_policy(
         ("mark_player_new_unrated", ConfirmationPolicy.CONFIRM),
         ("mark_player_new_unrated", ConfirmationPolicy.CONFIRM),
         ("mark_player_new_unrated", ConfirmationPolicy.CONFIRM),
-        ("start_tournament", ConfirmationPolicy.CONFIRM),
         ("start_round", ConfirmationPolicy.CONFIRM),
         ("complete_tournament", ConfirmationPolicy.CONFIRM),
     ]

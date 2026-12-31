@@ -39,6 +39,7 @@ from dornkirk.application.proposals import (
 )
 from dornkirk.application.protocols import Clock
 from dornkirk.application.registration import PlayerDirectory
+from dornkirk.application.registry import CreateRoundInput, PairRoundInput
 from dornkirk.application.schemas import JsonObject, JsonValue
 from dornkirk.application.service import TournamentService
 from dornkirk.assistant.bounding import BoundedJson, BoundsConfig, bound_json
@@ -71,7 +72,7 @@ from dornkirk.assistant.serialization import (
     to_json_value,
 )
 from dornkirk.assistant.tools import ToolCatalog
-from dornkirk.domain import DomainError, TournamentId
+from dornkirk.domain import DomainError, TournamentId, TournamentStatus
 from dornkirk.domain.ids import DivisionId
 from dornkirk.rules import RulesError
 from dornkirk.tournament_plan import PlanError
@@ -106,9 +107,10 @@ Grounding and safety rules:
 - You cannot confirm, execute, or apply general mutations. Never call or claim a
   confirmation or execution for propose_* tools. propose_* tools create pending proposals
   only; report them as pending and state that external operator confirmation is required.
-  The two setup workflows add_player_with_wespa and verify_player_with_wespa execute
-  immediately and return completed results; use add_player_with_wespa for roster additions
-  (never propose_add_player) and verify_player_with_wespa to check an existing unverified
+  The immediate workflows add_player_with_wespa, verify_player_with_wespa, and
+  start_tournament execute immediately and return completed results; use
+  add_player_with_wespa for roster additions
+  (never propose_add_player), verify_player_with_wespa to check an existing unverified
   player. Name lookup accepts a unique exact or unique partial-name match automatically.
   If a setup workflow returns 2-5 WESPA candidates, list each candidate's name, country,
   rating, and WESPA id and ask the user which one is correct; never pick one yourself.
@@ -117,11 +119,24 @@ Grounding and safety rules:
   no match, explain that and suggest a more specific name, a WESPA id, or explicit
   confirm-new. When either workflow reports an unverified player, explain that the player
   was added but the tournament cannot start until the player is verified or explicitly
-  confirmed new/unrated. Never claim a general proposal succeeded until an external
-  confirmation result says so.
-- For multiple independent changes in one request, emit all relevant propose_* tool calls
-  together in the same assistant turn so they can be composed into one sequential pending
-  group. Do not split them into conflicting same-board claims.
+  confirmed new/unrated. start_tournament is non-destructive and executes immediately
+  without Pending Review when the tournament is ready. Never claim a general proposal
+  succeeded until an external confirmation result says so.
+- For multiple independent or sequentially dependent changes in one request, emit all
+  relevant propose_* tool calls together in the same assistant turn so they can be
+  composed into one sequential pending group. Do not split them into conflicting same-board
+  claims. Use the start_tournament workflow when asked to start the tournament: it applies
+  immediately without Pending Review when the tournament is ready.
+- When asked to pair a round, emit propose_pair_round for each requested round. Missing
+  draft rounds are created automatically before each pairing in the same pending group;
+  do not ask the operator to create rounds separately. Pair only the rounds the operator
+  requested and leave other planned rounds uncreated/unpaired. For example, "pair the
+  first 7 rounds as round robin" in an 8-round event pairs rounds 1-7 and leaves round 8
+  unpaired without asking a follow-up question.
+- When the operator asks to show roster, pairings, results, or standings (for example
+  "show me pairings for round 5"), ground the data with engine query tools and call
+  focus_hud with the requested view/division/round/board. focus_hud only changes the HUD
+  display, never tournament data.
 - If a tool reports a conflict, ambiguity, precondition/domain/pairing error, or stale
   state, explain it accurately from the structured error and do not retry or silently
   replan mutations. Do not invent missing data.
@@ -150,8 +165,8 @@ class SessionBounds:
     """Configurable bounds for one non-streaming assistant session turn."""
 
     max_iterations: int = 8
-    max_tool_calls_per_iteration: int = 12
-    max_tool_calls: int = 24
+    max_tool_calls_per_iteration: int = 24
+    max_tool_calls: int = 48
     max_history_messages: int | None = 200
     timeout_seconds: float | None = None
 
@@ -1465,6 +1480,72 @@ class AssistantSession:
     # ------------------------------------------------------------------
     # Proposal batching, conflicts, and groups
     # ------------------------------------------------------------------
+    def _build_group_requests(
+        self,
+        remaining: list[_DecodedProposalCall],
+    ) -> tuple[list[OperationRequest], dict[int, _DecodedProposalCall | None]]:
+        """Expand pair_round requests with missing preceding create_round items."""
+
+        tournament = None
+        try:
+            tournament = self._service.get_tournament()
+        except _EXPECTED_ERRORS:
+            tournament = None
+        existing_by_division: dict[DivisionId, set[int]] = {}
+        planned_rounds = 0
+        if tournament is not None and tournament.status is TournamentStatus.IN_PROGRESS:
+            planned_rounds = tournament.planned_rounds
+            for division in tournament.divisions:
+                existing_by_division[division.id] = {round_.number for round_ in division.rounds}
+        created_by_division: dict[DivisionId, set[int]] = {}
+        requests: list[OperationRequest] = []
+        source_by_index: dict[int, _DecodedProposalCall | None] = {}
+
+        def append_synthetic_create(division_id: DivisionId, round_number: int) -> None:
+            requests.append(
+                OperationRequest(
+                    operation="create_round",
+                    arguments=CreateRoundInput(
+                        division_id=division_id,
+                        round_number=round_number,
+                    ),
+                )
+            )
+            source_by_index[len(requests) - 1] = None
+            created_by_division.setdefault(division_id, set()).add(round_number)
+
+        for entry in remaining:
+            if entry.operation == "create_round" and isinstance(entry.decoded, CreateRoundInput):
+                division_id = entry.decoded.division_id
+                known = existing_by_division.get(division_id, set()) | created_by_division.get(
+                    division_id, set()
+                )
+                number = entry.decoded.round_number
+                if number is None:
+                    number = max(known, default=0) + 1
+                created_by_division.setdefault(division_id, set()).add(number)
+                requests.append(OperationRequest(operation="create_round", arguments=entry.decoded))
+                source_by_index[len(requests) - 1] = entry
+                continue
+            if (
+                entry.operation == "pair_round"
+                and isinstance(entry.decoded, PairRoundInput)
+                and entry.decoded.division_id in existing_by_division
+            ):
+                division_id = entry.decoded.division_id
+                target = entry.decoded.round_number
+                known = existing_by_division.get(division_id, set()) | created_by_division.get(
+                    division_id, set()
+                )
+                next_number = max(known, default=0) + 1
+                limit = min(target, planned_rounds) if planned_rounds else target
+                while next_number <= limit:
+                    append_synthetic_create(division_id, next_number)
+                    next_number += 1
+            requests.append(OperationRequest(operation=entry.operation, arguments=entry.decoded))
+            source_by_index[len(requests) - 1] = entry
+        return requests, source_by_index
+
     def _execute_proposal_calls(
         self,
         proposal_calls: list[tuple[ToolCall, ToolDefinition]],
@@ -1546,7 +1627,9 @@ class AssistantSession:
         if not remaining:
             return executions
 
-        if total_proposal_calls == 1 and len(remaining) == 1:
+        requests, source_by_index = self._build_group_requests(remaining)
+        has_synthetic = any(source is None for source in source_by_index.values())
+        if total_proposal_calls == 1 and len(remaining) == 1 and not has_synthetic:
             entry = remaining[0]
             try:
                 proposal = self._client.create_proposal(
@@ -1586,10 +1669,6 @@ class AssistantSession:
             )
             return executions
 
-        requests = [
-            OperationRequest(operation=entry.operation, arguments=entry.decoded)
-            for entry in remaining
-        ]
         try:
             group = self._client.create_group(requests, context=self._context)
         except _EXPECTED_ERRORS as error:
@@ -1607,38 +1686,51 @@ class AssistantSession:
         items_by_index = {item.index: item for item in group.items}
         failures_by_index = {failure.index: failure for failure in group.failures}
         pending_group_items: list[PendingProposalInfo] = []
-        for index, entry in enumerate(remaining):
+        for index in range(len(requests)):
+            source = source_by_index.get(index)
             item = items_by_index.get(index)
             if item is not None:
-                content = self._group_item_content(group, item)
-                execution = self._synthetic_success_execution(
-                    entry.call,
-                    entry.tool,
-                    full_result=item,
-                    content=content,
-                    status="pending_group_item",
-                    proposal_id=item.proposal_id,
-                    group_id=group.group_id,
-                    group_item_index=item.index,
-                )
-                executions[entry.call.id] = execution
-                pending_item = PendingProposalInfo(
-                    proposal_id=item.proposal_id,
-                    operation=item.operation,
-                    confirmation_policy=item.confirmation_policy.value,
-                    preview=item.preview,
-                    group_id=group.group_id,
-                    group_item_index=item.index,
-                    tool_call_id=entry.call.id,
-                    tool_name=entry.call.name,
-                )
+                if source is not None:
+                    content = self._group_item_content(group, item)
+                    execution = self._synthetic_success_execution(
+                        source.call,
+                        source.tool,
+                        full_result=item,
+                        content=content,
+                        status="pending_group_item",
+                        proposal_id=item.proposal_id,
+                        group_id=group.group_id,
+                        group_item_index=item.index,
+                    )
+                    executions[source.call.id] = execution
+                    pending_item = PendingProposalInfo(
+                        proposal_id=item.proposal_id,
+                        operation=item.operation,
+                        confirmation_policy=item.confirmation_policy.value,
+                        preview=item.preview,
+                        group_id=group.group_id,
+                        group_item_index=item.index,
+                        tool_call_id=source.call.id,
+                        tool_name=source.call.name,
+                    )
+                else:
+                    pending_item = PendingProposalInfo(
+                        proposal_id=item.proposal_id,
+                        operation=item.operation,
+                        confirmation_policy=item.confirmation_policy.value,
+                        preview=item.preview,
+                        group_id=group.group_id,
+                        group_item_index=item.index,
+                    )
                 collector.pending_proposals.append(pending_item)
                 pending_group_items.append(pending_item)
+                continue
+            if source is None:
                 continue
             failure = failures_by_index.get(index)
             if failure is None:
                 payload = self._tool_error_payload(
-                    entry.call,
+                    source.call,
                     "GroupItemMissingError",
                     "group_planning_failure",
                     f"Group plan returned no item or failure for candidate index {index}.",
@@ -1646,15 +1738,15 @@ class AssistantSession:
             else:
                 payload = _group_failure_payload(failure)
             execution = self._synthetic_error_execution(
-                entry.call,
-                entry.tool,
+                source.call,
+                source.tool,
                 payload,
                 collector,
                 status="error",
                 group_id=group.group_id,
                 group_item_index=index,
             )
-            executions[entry.call.id] = execution
+            executions[source.call.id] = execution
 
         collector.pending_groups.append(
             PendingGroupInfo(

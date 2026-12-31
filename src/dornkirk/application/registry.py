@@ -997,7 +997,7 @@ def _build_entries() -> tuple[OperationEntry, ...]:
             input_type=StartTournamentInput,
             preconditions=(P_TOURNAMENT_EXISTS, P_TOURNAMENT_IN_SETUP, P_TOURNAMENT_READY),
             errors=_mutation_errors(E_INVALID_TRANSITION, E_TOURNAMENT_NOT_READY),
-            policy=ConfirmationPolicy.CONFIRM,
+            policy=ConfirmationPolicy.NONE,
             audit_operation="tournament.start",
         ),
         _mutation(
