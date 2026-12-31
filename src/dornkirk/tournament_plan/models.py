@@ -657,7 +657,6 @@ class TournamentPlan:
         if not players:
             raise _validation_error("players", "at least one player is required")
         seen_keys: set[str] = set()
-        seen_names: set[str] = set()
         seen_wespa_ids: set[str] = set()
         for index, player in enumerate(players):
             if not isinstance(player, PlanPlayer):
@@ -667,13 +666,6 @@ class TournamentPlan:
                     f"players[{index}].key", f"duplicate player key '{player.key}'"
                 )
             seen_keys.add(player.key)
-            folded_name = player.details.name.casefold()
-            if folded_name in seen_names:
-                raise _validation_error(
-                    f"players[{index}].name",
-                    f"duplicate player name '{player.details.name}'",
-                )
-            seen_names.add(folded_name)
             wespa_id = player.details.wespa_id
             if wespa_id is not None:
                 if wespa_id in seen_wespa_ids:

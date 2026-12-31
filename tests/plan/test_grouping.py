@@ -11,9 +11,13 @@ from dornkirk.tournament_plan import (
     PlanValidationError,
     PlayerDetails,
     RatingGroupingConfig,
+    emit_plan_toml,
+    parse_plan_json,
+    parse_plan_toml,
     resolve_explicit_grouping,
     resolve_grouping,
     resolve_rating_grouping,
+    serialize_plan_json,
 )
 from tests.plan.helpers import (
     base_plan,
@@ -131,14 +135,28 @@ def test_rating_grouping_ties_names_missing_ratings_and_input_order_independence
     ]
 
 
-def test_rating_grouping_tie_breaks_same_name_by_key() -> None:
+def test_rating_grouping_tie_breaks_same_name_by_key_in_plan() -> None:
     players = (
         PlanPlayer("p2", PlayerDetails("Same Name", rating=1500)),
         PlanPlayer("p1", PlayerDetails("same name", rating=1500)),
     )
-    grouping = resolve_rating_grouping(players, RatingGroupingConfig(group_size=2))
+    plan = base_plan(
+        players=players,
+        planned_rounds=1,
+        grouping=RatingGroupingConfig(group_size=2),
+    )
+    reversed_plan = base_plan(
+        players=tuple(reversed(players)),
+        planned_rounds=1,
+        grouping=RatingGroupingConfig(group_size=2),
+    )
 
+    assert plan == reversed_plan
+    grouping = resolve_grouping(plan)
+    assert grouping == resolve_grouping(reversed_plan)
     assert [player.key for player in grouping.divisions[0].players] == ["p1", "p2"]
+    assert parse_plan_toml(emit_plan_toml(plan)) == plan
+    assert parse_plan_json(serialize_plan_json(plan)) == plan
 
 
 def test_rating_grouping_empty_players_is_an_error() -> None:

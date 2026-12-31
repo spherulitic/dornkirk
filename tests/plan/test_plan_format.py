@@ -172,7 +172,6 @@ def test_parse_valid_toml_matches_model_and_is_frozen() -> None:
         ('country = "USA"', "country = true", "players[0].country", "string"),
         ('wespa_id = "W1"', 'wespa_id = ""', "players[0].wespa_id", "empty"),
         ('key = "bob"', 'key = "alice"', "players[1].key", "duplicate player key"),
-        ('name = "Bob"', 'name = "alice"', "players[1].name", "duplicate player name"),
         (
             'wespa_id = "W2"',
             'wespa_id = "W1"',
@@ -518,6 +517,18 @@ def test_json_parse_errors_are_typed() -> None:
         parse_plan_json(json.dumps(version_two))
     assert version_exc.value.path == "plan_version"
     assert "unsupported plan version 2" in version_exc.value.message
+
+
+def test_duplicate_case_insensitive_player_names_are_allowed_and_roundtrip() -> None:
+    text = _mutate('name = "Bob"', 'name = "alice"')
+    plan = parse_plan_toml(text)
+
+    assert [player.key for player in plan.players] == ["alice", "bob", "cara", "dan", "eve"]
+    assert plan.players[0].details.name == "Alice"
+    assert plan.players[1].details.name == "alice"
+    assert parse_plan_toml(emit_plan_toml(plan)) == plan
+    assert parse_plan_json(serialize_plan_json(plan)) == plan
+    assert plan_digest(parse_plan_toml(emit_plan_toml(plan))) == plan_digest(plan)
 
 
 def test_explicit_grouping_parser_rejects_duplicate_player_references() -> None:
