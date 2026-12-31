@@ -156,6 +156,26 @@ class ReferenceNotFoundError(ReferenceResolutionError):
         )
 
 
+class TournamentPlanDerivationError(ApplicationError):
+    """Stored plan/schedule metadata could not be converted into an effective plan."""
+
+    def __init__(self, path: str, message: str) -> None:
+        self.path = path
+        self.message = message
+        super().__init__(f"Stored tournament plan/schedule is invalid at {path}: {message}")
+
+
+class TournamentPlanExportError(ApplicationError):
+    """A tournament plan view is incomplete and cannot be exported as valid TOML."""
+
+    def __init__(self, reasons: Sequence[str]) -> None:
+        items = tuple(reasons)
+        if not items:
+            raise ValueError("TournamentPlanExportError requires at least one reason.")
+        self.reasons = items
+        super().__init__("Cannot export tournament plan: " + "; ".join(items))
+
+
 class ProposalError(ApplicationError):
     """Base class for proposal lifecycle and confirmation failures."""
 

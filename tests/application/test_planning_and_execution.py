@@ -27,6 +27,7 @@ from dornkirk.application import (
     GetDivisionStandingsInput,
     GetRoundInput,
     GetTournamentInput,
+    GetTournamentPlanInput,
     InMemoryTournamentRepository,
     InvalidOperationInputError,
     ManualOptions,
@@ -36,6 +37,7 @@ from dornkirk.application import (
     OperationKind,
     PairingError,
     PairRoundInput,
+    PrepareTournamentInput,
     ReconfigureTournamentInput,
     RecordGameResultInput,
     RecordMakeUpGameInput,
@@ -91,6 +93,20 @@ from dornkirk.domain import (
     TournamentNotInSetupError,
     TournamentNotReadyError,
 )
+from dornkirk.tournament_plan import ROUND_ROBIN_STRATEGY as PLAN_ROUND_ROBIN_STRATEGY
+from dornkirk.tournament_plan import (
+    ExplicitDivisionConfig,
+    ExplicitGroupingConfig,
+    PlanPlayer,
+    RoundRange,
+    RoundSelector,
+    ScheduleConfig,
+    ScheduleEntry,
+    TournamentPlan,
+)
+from dornkirk.tournament_plan import PlayerDetails as PlanPlayerDetails
+from dornkirk.tournament_plan import RoundRobinOptions as PlanRoundRobinOptions
+from dornkirk.tournament_plan import RulesetRef as PlanRulesetRef
 
 NOW = datetime(2026, 1, 15, 9, 30, tzinfo=UTC)
 HUMAN = RequestContext(Actor("director", "Tournament Director"), ChangeSource.HUMAN)
@@ -259,6 +275,37 @@ def _scenario_create_tournament(service: TournamentService) -> object:
         default_bye_spread=100,
         default_forfeit_spread=-100,
     )
+
+
+def _sample_plan() -> TournamentPlan:
+    return TournamentPlan(
+        name="Planned Spring Open",
+        planned_rounds=2,
+        ruleset=PlanRulesetRef("wespa", "0.1"),
+        players=(
+            PlanPlayer("alice", PlanPlayerDetails("Alice", rating=1800)),
+            PlanPlayer("bob", PlanPlayerDetails("Bob", rating=1700)),
+            PlanPlayer("cara", PlanPlayerDetails("Cara", rating=1600)),
+        ),
+        grouping=ExplicitGroupingConfig(
+            divisions=(ExplicitDivisionConfig("open", "Open", ("alice", "bob", "cara")),)
+        ),
+        schedule=ScheduleConfig(
+            entries=(
+                ScheduleEntry(
+                    division_key=None,
+                    rounds=RoundSelector(ranges=(RoundRange(1, 2),)),
+                    strategy=PLAN_ROUND_ROBIN_STRATEGY,
+                    options=PlanRoundRobinOptions(),
+                ),
+            )
+        ),
+    )
+
+
+def _scenario_prepare_tournament(service: TournamentService) -> object:
+    del service
+    return PrepareTournamentInput(plan=_sample_plan())
 
 
 def _scenario_reconfigure_tournament(service: TournamentService) -> object:
@@ -592,6 +639,7 @@ SCENARIOS: dict[str, Callable[[TournamentService], object]] = {
     "record_game_result": _scenario_record_game_result,
     "record_make_up_game": _scenario_record_make_up_game,
     "record_no_show": _scenario_record_no_show,
+    "prepare_tournament": _scenario_prepare_tournament,
     "reconfigure_tournament": _scenario_reconfigure_tournament,
     "reinstate_player": _scenario_reinstate_player,
     "remove_division": _scenario_remove_division,
@@ -643,7 +691,7 @@ def _history_or_empty(service: TournamentService) -> tuple[object, ...]:
 
 
 def test_scenarios_cover_every_registered_mutation() -> None:
-    assert len(MUTATION_NAMES) == 35
+    assert len(MUTATION_NAMES) == 36
     assert set(SCENARIOS) == set(MUTATION_NAMES)
 
 
@@ -809,6 +857,11 @@ def test_query_dispatch_matches_service_without_side_effects() -> None:
             "get_division_standings",
             GetDivisionStandingsInput(division_id=division_id),
             service.get_division_standings(division_id),
+        ),
+        (
+            "get_tournament_plan",
+            GetTournamentPlanInput(),
+            service.get_tournament_plan(),
         ),
     )
     for operation, arguments, expected in queries:

@@ -22,6 +22,12 @@ from dornkirk.domain.errors import (
     TournamentNotReadyError,
 )
 from dornkirk.domain.ids import DivisionId, PlayerId, TournamentId
+from dornkirk.domain.plan import (
+    DivisionPairingSchedule,
+    PreparedPlan,
+    RoundPairingPolicy,
+    TournamentPlanRecord,
+)
 from dornkirk.domain.round import (
     Board,
     BoardOutcome,
@@ -53,6 +59,7 @@ __all__ = [
     "DivisionId",
     "DivisionNotEmptyError",
     "DivisionNotFoundError",
+    "DivisionPairingSchedule",
     "DomainError",
     "DuplicateError",
     "GameOutcome",
@@ -67,9 +74,11 @@ __all__ = [
     "PlayerNotFoundError",
     "PlayerStatus",
     "PlayerStatusError",
+    "PreparedPlan",
     "Round",
     "RoundNotFoundError",
     "RoundNotReadyError",
+    "RoundPairingPolicy",
     "RoundStateError",
     "RoundStatus",
     "RulesetRef",
@@ -81,5 +90,6 @@ __all__ = [
     "TournamentNotInProgressError",
     "TournamentNotInSetupError",
     "TournamentNotReadyError",
+    "TournamentPlanRecord",
     "TournamentStatus",
 ]

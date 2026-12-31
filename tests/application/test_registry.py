@@ -46,8 +46,10 @@ EXPECTED_CLASSIFICATION: dict[str, tuple[OperationKind, ConfirmationPolicy]] = {
     "get_division_standings": (OperationKind.QUERY, ConfirmationPolicy.NONE),
     "get_round": (OperationKind.QUERY, ConfirmationPolicy.NONE),
     "get_tournament": (OperationKind.QUERY, ConfirmationPolicy.NONE),
+    "get_tournament_plan": (OperationKind.QUERY, ConfirmationPolicy.NONE),
     "move_player": (OperationKind.MUTATION, ConfirmationPolicy.NONE),
     "pair_round": (OperationKind.MUTATION, ConfirmationPolicy.NONE),
+    "prepare_tournament": (OperationKind.MUTATION, ConfirmationPolicy.NONE),
     "record_game_result": (OperationKind.MUTATION, ConfirmationPolicy.NONE),
     "record_make_up_game": (OperationKind.MUTATION, ConfirmationPolicy.NONE),
     "record_no_show": (OperationKind.MUTATION, ConfirmationPolicy.NONE),
@@ -89,8 +91,10 @@ EXPECTED_AUDIT_OPERATIONS: dict[str, str | None] = {
     "get_division_standings": None,
     "get_round": None,
     "get_tournament": None,
+    "get_tournament_plan": None,
     "move_player": "player.move",
     "pair_round": "round.pair",
+    "prepare_tournament": "tournament.prepare",
     "record_game_result": "result.game.record",
     "record_make_up_game": "result.make_up.record",
     "record_no_show": "result.no_show.record",
@@ -145,7 +149,7 @@ def test_registry_covers_exactly_public_service_methods() -> None:
     methods = _public_service_methods()
     registry_names = set(OPERATION_REGISTRY.names())
 
-    assert len(methods) == 40
+    assert len(methods) == 42
     assert registry_names == set(methods)
     assert len(registry_names) == len(OPERATION_REGISTRY) == len(methods)
     for entry in OPERATION_REGISTRY:
@@ -270,9 +274,9 @@ def test_registry_exposes_typed_preconditions_and_error_shapes() -> None:
 
         error_types = {shape.error_type for shape in entry.error_shapes}
         assert InvalidOperationInputError in error_types
-        if entry.name != "create_tournament":
+        if entry.name not in {"create_tournament", "prepare_tournament"}:
             assert TournamentNotFoundError in error_types
-        if entry.is_mutation and entry.name != "create_tournament":
+        if entry.is_mutation and entry.name not in {"create_tournament", "prepare_tournament"}:
             assert StaleStateError in error_types
 
     assert PairingError in {shape.error_type for shape in get_operation("pair_round").error_shapes}
@@ -302,7 +306,7 @@ def test_registry_access_does_not_execute_or_mutate_service_state() -> None:
     repository = InMemoryTournamentRepository()
     service = TournamentService(repository)
 
-    assert len(list_operations()) == len(input_dataclasses()) == 40
+    assert len(list_operations()) == len(input_dataclasses()) == 42
     for entry in OPERATION_REGISTRY:
         assert get_operation(entry.name) is entry
 

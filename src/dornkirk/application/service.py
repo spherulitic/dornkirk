@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from dornkirk.application.audit import AuditDetails, AuditEntry, RequestContext
 from dornkirk.application.errors import TournamentNotFoundError
 from dornkirk.application.pairing import PairingOptions
+from dornkirk.application.plan import TournamentPlanView, derive_tournament_plan_view
 from dornkirk.application.planning import (
     MutationPlan,
     commit_mutation_plan,
@@ -27,6 +28,7 @@ from dornkirk.application.registry import (
     CreateTournamentInput,
     MovePlayerInput,
     PairRoundInput,
+    PrepareTournamentInput,
     ReconfigureTournamentInput,
     RecordGameResultInput,
     RecordMakeUpGameInput,
@@ -64,6 +66,7 @@ from dornkirk.domain import (
 )
 from dornkirk.pairing import StrategyRef
 from dornkirk.rules import DivisionStandings, calculate_standings
+from dornkirk.tournament_plan import TournamentPlan
 
 
 class TournamentService:
@@ -107,6 +110,19 @@ class TournamentService:
                 default_bye_spread=default_bye_spread,
                 default_forfeit_spread=default_forfeit_spread,
             ),
+            context,
+        )
+
+    def prepare_tournament(
+        self,
+        plan: TournamentPlan,
+        *,
+        context: RequestContext,
+    ) -> Tournament:
+        """Create a setup-stage tournament at version 1 from a validated plan."""
+        return self._execute(
+            "prepare_tournament",
+            PrepareTournamentInput(plan=plan),
             context,
         )
 
@@ -723,6 +739,10 @@ class TournamentService:
     def get_tournament(self) -> Tournament:
         """Return the current immutable tournament snapshot."""
         return self._repository.get()
+
+    def get_tournament_plan(self) -> TournamentPlanView:
+        """Return prepared provenance and the effective current plan/schedule view."""
+        return derive_tournament_plan_view(self._repository.get())
 
     def audit_history(self) -> tuple[AuditEntry, ...]:
         """Return audit entries in ascending version order."""
