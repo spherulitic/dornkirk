@@ -24,6 +24,7 @@ class DiagnosticCode(StrEnum):
     SEED_REQUIRED = "seed_required"
     AS_OF_ROUND_REQUIRED = "as_of_round_required"
     UNSUPPORTED_ROUND_NUMBER = "unsupported_round_number"
+    NO_LEGAL_DRAW = "no_legal_draw"
 
     MALFORMED_BOARD = "malformed_board"
     INVALID_BOARD_NUMBER = "invalid_board_number"

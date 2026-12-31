@@ -30,6 +30,7 @@ from dornkirk.pairing._common import (
     select_bye,
 )
 from dornkirk.pairing._prng import SplitMix64
+from dornkirk.pairing._swiss import pair_swiss
 from dornkirk.pairing.diagnostics import DiagnosticCode, diagnostic
 from dornkirk.pairing.models import (
     KingOfTheHillOptions,
@@ -43,15 +44,21 @@ from dornkirk.pairing.models import (
     RoundRobinOptions,
     SeededRandomOptions,
     StrategyRef,
+    SwissOptions,
     TraceEvent,
 )
-from dornkirk.pairing.validation import validate_request, validate_result
+from dornkirk.pairing.validation import (
+    swiss_option_diagnostics,
+    validate_request,
+    validate_result,
+)
 
 MANUAL_STRATEGY = StrategyRef("manual", "1")
 SEEDED_RANDOM_STRATEGY = StrategyRef("seeded_random", "1")
 ROUND_ROBIN_STRATEGY = StrategyRef("round_robin", "1")
 KING_OF_THE_HILL_STRATEGY = StrategyRef("king_of_the_hill", "1")
 QUEEN_OF_THE_HILL_STRATEGY = StrategyRef("queen_of_the_hill", "1")
+SWISS_STRATEGY = StrategyRef("swiss", "1")
 
 
 class PairingStrategy(Protocol):
@@ -349,6 +356,21 @@ class _QueenOfTheHillStrategy:
         return _pair_ranked(request, self.strategy, _qoth_pairs)
 
 
+class _SwissStrategy:
+    @property
+    def strategy(self) -> StrategyRef:
+        return SWISS_STRATEGY
+
+    def pair(self, request: PairingRequest) -> PairingResult | PairingFailure:
+        options = request.options
+        if not isinstance(options, SwissOptions):
+            return _invalid_options(request, "SwissOptions")
+        option_diagnostics = swiss_option_diagnostics(request, options)
+        if option_diagnostics:
+            return PairingFailure(option_diagnostics)
+        return pair_swiss(request, self.strategy, options)
+
+
 _STRATEGIES: Mapping[StrategyRef, PairingStrategy] = MappingProxyType(
     {
         MANUAL_STRATEGY: _ManualStrategy(),
@@ -356,6 +378,7 @@ _STRATEGIES: Mapping[StrategyRef, PairingStrategy] = MappingProxyType(
         ROUND_ROBIN_STRATEGY: _RoundRobinStrategy(),
         KING_OF_THE_HILL_STRATEGY: _KingOfTheHillStrategy(),
         QUEEN_OF_THE_HILL_STRATEGY: _QueenOfTheHillStrategy(),
+        SWISS_STRATEGY: _SwissStrategy(),
     }
 )
 

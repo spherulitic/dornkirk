@@ -135,12 +135,27 @@ class QueenOfTheHillOptions:
     kind: ClassVar[Literal["queen_of_the_hill"]] = "queen_of_the_hill"
 
 
+@dataclass(frozen=True, slots=True)
+class SwissOptions:
+    """Typed options for regular WESPA/tsh-style Swiss pairing.
+
+    ``allowed_repeats`` is a hard maximum repeat allowance. A value of ``n``
+    permits a pair to meet at most ``n + 1`` times in total, so a pair with
+    ``p`` prior meetings is legal only while ``p <= n``. Values are validated
+    as non-negative integers (booleans are rejected).
+    """
+
+    allowed_repeats: int = 0
+    kind: ClassVar[Literal["swiss"]] = "swiss"
+
+
 type PairingOptions = (
     ManualOptions
     | SeededRandomOptions
     | RoundRobinOptions
     | KingOfTheHillOptions
     | QueenOfTheHillOptions
+    | SwissOptions
 )
 
 
@@ -196,6 +211,12 @@ class TraceEventKind(StrEnum):
     BYE_ASSIGNED = "bye_assigned"
     BOARD_PAIRED = "board_paired"
     ORIENTATION_SELECTED = "orientation_selected"
+    SCORE_GROUP_FORMED = "score_group_formed"
+    GROUP_PROMOTION = "group_promotion"
+    GROUP_FLOAT = "group_float"
+    SCORE_GROUP_MERGED = "score_group_merged"
+    WHOLE_DIVISION_FALLBACK = "whole_division_fallback"
+    REPEAT_USED = "repeat_used"
 
 
 @dataclass(frozen=True, slots=True)

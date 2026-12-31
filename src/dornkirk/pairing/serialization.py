@@ -13,6 +13,7 @@ from dornkirk.pairing.models import (
     QueenOfTheHillOptions,
     RoundRobinOptions,
     SeededRandomOptions,
+    SwissOptions,
     TraceEvent,
 )
 
@@ -62,6 +63,11 @@ def _options_to_dict(options: PairingOptions) -> dict[str, JsonValue]:
         return {"kind": "king_of_the_hill"}
     if isinstance(options, QueenOfTheHillOptions):
         return {"kind": "queen_of_the_hill"}
+    if isinstance(options, SwissOptions):
+        return {
+            "kind": "swiss",
+            "allowed_repeats": options.allowed_repeats,
+        }
     raise TypeError(f"Unsupported pairing options type: {type(options).__name__}")
 
 
