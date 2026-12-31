@@ -223,6 +223,28 @@ def test_ids_enums_tuples_mappings_and_forward_references() -> None:
     assert ruleset["required"] == ["identifier", "version"]
 
 
+def test_recursive_plan_option_schema_uses_defs_and_is_json_serializable() -> None:
+    prepare_manifest = operation_schema("prepare_tournament")
+    assert _json_round_trip(prepare_manifest) == prepare_manifest
+    prepare_input = _obj(prepare_manifest["input_schema"])
+    assert "$defs" in prepare_input
+    prepare_defs = _obj(prepare_input["$defs"])
+    assert "PlanOptionValue" in prepare_defs
+    assert "anyOf" in _obj(prepare_defs["PlanOptionValue"])
+
+    query_manifest = operation_schema("get_tournament_plan")
+    assert _json_round_trip(query_manifest) == query_manifest
+    plan_schema = result_schema("get_tournament_plan")
+    assert "$defs" in plan_schema
+    assert "PlanOptionValue" in _obj(plan_schema["$defs"])
+    view_properties = _obj(plan_schema["properties"])
+    query_divs = _obj(view_properties["divisions"])
+    assert query_divs["type"] == "array"
+    assert _obj(query_divs["items"])["title"] == "EffectivePlanDivision"
+    serialized = json.dumps(query_manifest, sort_keys=True, allow_nan=False)
+    assert json.loads(serialized) == query_manifest
+
+
 def test_schema_generation_rejects_unsupported_types() -> None:
     with pytest.raises(TypeError, match="Unsupported schema annotation"):
         schema_for_type(42)

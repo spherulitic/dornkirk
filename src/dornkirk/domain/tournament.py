@@ -24,6 +24,7 @@ from dornkirk.domain.errors import (
     TournamentNotReadyError,
 )
 from dornkirk.domain.ids import DivisionId, PlayerId, TournamentId
+from dornkirk.domain.plan import DivisionPairingSchedule, PreparedPlan
 from dornkirk.domain.round import (
     Board,
     ByeForfeitOutcome,
@@ -187,6 +188,8 @@ class Tournament:
     default_bye_spread: int = 100
     default_forfeit_spread: int = -100
     divisions: tuple[Division, ...] = ()
+    prepared_plan: PreparedPlan | None = None
+    pairing_schedule: tuple[DivisionPairingSchedule, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "name", _clean_text(self.name, "tournament name"))
@@ -233,6 +236,32 @@ class Tournament:
                         raise DuplicateError(f"WESPA id '{wespa_id}' appears more than once.")
                     wespa_ids.add(wespa_id)
         object.__setattr__(self, "divisions", divisions)
+
+        if self.prepared_plan is not None and not isinstance(self.prepared_plan, PreparedPlan):
+            raise InvalidValueError("prepared_plan", "must be a PreparedPlan or None")
+        schedule_entries = tuple(self.pairing_schedule)
+        scheduled_division_ids: set[DivisionId] = set()
+        for schedule in schedule_entries:
+            if not isinstance(schedule, DivisionPairingSchedule):
+                raise InvalidValueError(
+                    "pairing_schedule",
+                    "must contain DivisionPairingSchedule entries",
+                )
+            if schedule.division_id in scheduled_division_ids:
+                raise DuplicateError(
+                    f"Division schedule {schedule.division_id} appears more than once."
+                )
+            if schedule.division_id not in division_ids:
+                raise InvalidValueError(
+                    "pairing_schedule",
+                    f"schedule references missing division {schedule.division_id}",
+                )
+            scheduled_division_ids.add(schedule.division_id)
+        object.__setattr__(
+            self,
+            "pairing_schedule",
+            tuple(sorted(schedule_entries, key=lambda item: str(item.division_id))),
+        )
 
         for division in divisions:
             if len(division.rounds) > self.planned_rounds:
@@ -367,9 +396,13 @@ class Tournament:
         if self.divisions[division_index].players:
             raise DivisionNotEmptyError(division_id)
         divisions = self.divisions[:division_index] + self.divisions[division_index + 1 :]
+        schedule = tuple(
+            entry for entry in self.pairing_schedule if entry.division_id != division_id
+        )
         return replace(
             self,
             divisions=divisions,
+            pairing_schedule=schedule,
             state_version=self.state_version + 1,
         )
 

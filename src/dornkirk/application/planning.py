@@ -19,6 +19,7 @@ from dataclasses import dataclass
 
 from dornkirk.application.audit import AuditDetails, AuditEntry, AuditValue, RequestContext
 from dornkirk.application.errors import (
+    InvalidOperationInputError,
     StaleStateError,
     TournamentAlreadyExistsError,
     TournamentNotFoundError,
@@ -28,6 +29,7 @@ from dornkirk.application.pairing import (
     generate_pairing,
     translate_pairing_result,
 )
+from dornkirk.application.plan import prepare_tournament_from_plan
 from dornkirk.application.protocols import Clock, IdGenerator
 from dornkirk.application.registry import (
     OPERATION_REGISTRY,
@@ -45,6 +47,7 @@ from dornkirk.application.registry import (
     CreateTournamentInput,
     MovePlayerInput,
     PairRoundInput,
+    PrepareTournamentInput,
     ReconfigureTournamentInput,
     RecordGameResultInput,
     RecordMakeUpGameInput,
@@ -93,6 +96,7 @@ from dornkirk.domain import (
     TournamentStatus,
 )
 from dornkirk.pairing import serialize_request
+from dornkirk.tournament_plan import TournamentPlan
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,6 +188,21 @@ def plan_mutation(
         transition = _plan_create_tournament(
             base,
             _typed(arguments, CreateTournamentInput),
+            id_generator,
+        )
+        return MutationPlan(
+            operation=entry.name,
+            audit_operation=entry.audit_operation,
+            confirmation_policy=entry.confirmation_policy,
+            base_state_version=None,
+            base_tournament_id=None,
+            target=transition.target,
+            details=transition.details,
+        )
+    if operation == "prepare_tournament":
+        transition = _plan_prepare_tournament(
+            base,
+            _typed(arguments, PrepareTournamentInput),
             id_generator,
         )
         return MutationPlan(
@@ -388,6 +407,40 @@ def _plan_create_tournament(
         ("planned_rounds", tournament.planned_rounds),
         ("default_bye_spread", tournament.default_bye_spread),
         ("default_forfeit_spread", tournament.default_forfeit_spread),
+    )
+    return _Transition(tournament, details)
+
+
+def _plan_prepare_tournament(
+    base: Tournament | None,
+    arguments: PrepareTournamentInput,
+    id_generator: IdGenerator,
+) -> _Transition:
+    if base is not None:
+        raise TournamentAlreadyExistsError()
+    if not isinstance(arguments.plan, TournamentPlan):
+        raise InvalidOperationInputError(
+            "prepare_tournament",
+            f"expected TournamentPlan, got {type(arguments.plan).__name__}",
+            field="plan",
+        )
+    tournament = prepare_tournament_from_plan(arguments.plan, id_generator=id_generator)
+    prepared = tournament.prepared_plan
+    assert prepared is not None
+    details: AuditDetails = (
+        ("name", tournament.name),
+        ("ruleset_identifier", tournament.ruleset.identifier),
+        ("ruleset_version", tournament.ruleset.version),
+        ("planned_rounds", tournament.planned_rounds),
+        ("default_bye_spread", tournament.default_bye_spread),
+        ("default_forfeit_spread", tournament.default_forfeit_spread),
+        ("plan_version", prepared.plan_version),
+        ("plan_digest", prepared.digest),
+        ("division_count", len(tournament.divisions)),
+        (
+            "player_count",
+            sum(len(division.players) for division in tournament.divisions),
+        ),
     )
     return _Transition(tournament, details)
 

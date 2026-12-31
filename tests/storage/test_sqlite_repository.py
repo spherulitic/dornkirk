@@ -411,8 +411,11 @@ def test_create_file_contains_the_initial_schema(tmp_path: Path) -> None:
         "boards",
         "board_outcomes",
         "standalone_outcomes",
+        "prepared_plan_players",
+        "prepared_plan_divisions",
+        "pairing_schedule",
     } <= tables
-    assert [row[0] for row in versions] == [1, 2, 3]
+    assert [row[0] for row in versions] == [1, 2, 3, 4]
 
 
 def test_duplicate_creation_is_rejected_without_changing_the_file(tmp_path: Path) -> None:
@@ -577,7 +580,7 @@ def test_open_rejects_a_newer_schema(tmp_path: Path) -> None:
         connection.execute(
             """
             INSERT INTO schema_migrations (version, name, applied_at)
-            VALUES (4, 'future schema', '2026-01-15T09:30:00+00:00')
+            VALUES (5, 'future schema', '2026-01-15T09:30:00+00:00')
             """
         )
         connection.commit()
@@ -587,8 +590,8 @@ def test_open_rejects_a_newer_schema(tmp_path: Path) -> None:
     with pytest.raises(UnsupportedSchemaError) as exc_info:
         SqliteTournamentRepository.open(path)
 
-    assert exc_info.value.found_version == 4
-    assert exc_info.value.supported_version == 3
+    assert exc_info.value.found_version == 5
+    assert exc_info.value.supported_version == 4
 
 
 def test_database_constraints_protect_names_numbers_and_relationships(
@@ -932,12 +935,25 @@ def test_schema_v1_file_migrates_without_loss_and_supports_rounds(
             "SELECT default_bye_spread, default_forfeit_spread FROM tournament"
         ).fetchone()
         statuses = connection.execute("SELECT status FROM players").fetchall()
+        plan_columns = connection.execute(
+            """
+            SELECT prepared_plan_version, prepared_plan_json, prepared_plan_digest
+            FROM tournament
+            """
+        ).fetchone()
+        schedule_rows = connection.execute(
+            "SELECT division_id, round_number FROM pairing_schedule"
+        ).fetchall()
     finally:
         connection.close()
-    assert [row[0] for row in versions] == [1, 2, 3]
+    assert [row[0] for row in versions] == [1, 2, 3, 4]
     assert spreads == (100, -100)
     assert {row[0] for row in statuses} == {"active"}
     assert _round(migrated, 1).pairing_provenance is None
+    assert migrated.prepared_plan is None
+    assert migrated.pairing_schedule == ()
+    assert plan_columns == (None, None, None)
+    assert schedule_rows == []
 
     _reopen_equals(path, migrated, history)
 
@@ -2192,7 +2208,7 @@ def _write_legacy_v2_database(path: Path) -> tuple[Tournament, tuple[AuditEntry,
     return expected, history
 
 
-def test_schema_v2_file_migrates_to_v3_without_loss(tmp_path: Path) -> None:
+def test_schema_v2_file_migrates_to_v4_without_loss(tmp_path: Path) -> None:
     path = tmp_path / "legacy-v2.db"
     expected, history = _write_legacy_v2_database(path)
 
@@ -2216,7 +2232,7 @@ def test_schema_v2_file_migrates_to_v3_without_loss(tmp_path: Path) -> None:
     finally:
         connection.close()
 
-    assert [row[0] for row in versions] == [1, 2, 3]
+    assert [row[0] for row in versions] == [1, 2, 3, 4]
     assert provenance_rows == [(None, None, None, None, None, None)]
 
 

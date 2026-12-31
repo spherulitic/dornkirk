@@ -19,9 +19,11 @@ from dornkirk.application.errors import (
     StaleStateError,
     TournamentAlreadyExistsError,
     TournamentNotFoundError,
+    TournamentPlanDerivationError,
     UnknownOperationError,
 )
 from dornkirk.application.pairing import PairingOptions
+from dornkirk.application.plan import TournamentPlanView
 from dornkirk.domain import (
     Board,
     BoardNotFoundError,
@@ -52,6 +54,7 @@ from dornkirk.domain import (
 )
 from dornkirk.pairing import StrategyRef
 from dornkirk.rules import DivisionStandings, UnsupportedRulesetError
+from dornkirk.tournament_plan import PlanValidationError, TournamentPlan
 
 
 class OperationKind(StrEnum):
@@ -81,6 +84,7 @@ class ErrorCategory(StrEnum):
     REPOSITORY_INVARIANT = "repository_invariant"
     PAIRING = "pairing"
     RULES = "rules"
+    PLAN = "plan"
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,6 +205,13 @@ class CreateTournamentInput:
     planned_rounds: int
     default_bye_spread: int = 100
     default_forfeit_spread: int = -100
+
+
+@dataclass(frozen=True, slots=True)
+class PrepareTournamentInput:
+    """Semantic arguments for ``prepare_tournament``."""
+
+    plan: TournamentPlan
 
 
 @dataclass(frozen=True, slots=True)
@@ -539,6 +550,11 @@ class GetTournamentInput:
 
 
 @dataclass(frozen=True, slots=True)
+class GetTournamentPlanInput:
+    """Semantic arguments for ``get_tournament_plan`` (none)."""
+
+
+@dataclass(frozen=True, slots=True)
 class AuditHistoryInput:
     """Semantic arguments for ``audit_history`` (none)."""
 
@@ -670,6 +686,10 @@ P_VALID_TOURNAMENT_CONFIGURATION = Precondition(
     "valid_tournament_configuration",
     "Name/ruleset references must be non-empty, planned_rounds positive, and spreads integers.",
 )
+P_VALID_TOURNAMENT_PLAN = Precondition(
+    "valid_tournament_plan",
+    "The plan's players, grouping, manual draws, and schedule must validate and resolve.",
+)
 
 
 def _shape(error_type: type[Exception], category: ErrorCategory, description: str) -> ErrorShape:
@@ -784,6 +804,16 @@ E_UNSUPPORTED_RULESET = _shape(
     ErrorCategory.RULES,
     "No rules profile is registered for the tournament ruleset.",
 )
+E_PLAN_VALIDATION = _shape(
+    PlanValidationError,
+    ErrorCategory.PLAN,
+    "A tournament plan failed structural or semantic validation.",
+)
+E_PLAN_DERIVATION = _shape(
+    TournamentPlanDerivationError,
+    ErrorCategory.PLAN,
+    "Stored plan or schedule metadata could not be derived into an effective plan.",
+)
 
 _COMMIT_ERRORS = (E_STALE_STATE, E_REPOSITORY_INVARIANT)
 
@@ -896,6 +926,24 @@ def _build_entries() -> tuple[OperationEntry, ...]:
             ),
             policy=ConfirmationPolicy.NONE,
             audit_operation="tournament.create",
+        ),
+        _mutation(
+            "prepare_tournament",
+            "Create a setup-stage tournament at version 1 from a validated tournament plan.",
+            input_type=PrepareTournamentInput,
+            preconditions=(P_TOURNAMENT_ABSENT, P_VALID_TOURNAMENT_PLAN),
+            errors=_dedupe(
+                (
+                    E_INVALID_INPUT,
+                    E_PLAN_VALIDATION,
+                    E_INVALID_VALUE,
+                    E_DUPLICATE,
+                    E_TOURNAMENT_EXISTS,
+                    E_REPOSITORY_INVARIANT,
+                )
+            ),
+            policy=ConfirmationPolicy.NONE,
+            audit_operation="tournament.prepare",
         ),
         _mutation(
             "reconfigure_tournament",
@@ -1637,6 +1685,14 @@ def _build_entries() -> tuple[OperationEntry, ...]:
             errors=_query_errors(),
         ),
         _query(
+            "get_tournament_plan",
+            "Return prepared provenance and the effective plan/schedule view from current state.",
+            input_type=GetTournamentPlanInput,
+            result_type=TournamentPlanView,
+            preconditions=(P_TOURNAMENT_EXISTS,),
+            errors=_query_errors(E_PLAN_VALIDATION, E_PLAN_DERIVATION, E_INVALID_VALUE),
+        ),
+        _query(
             "audit_history",
             "Return audit entries in ascending version order.",
             input_type=AuditHistoryInput,
@@ -1686,12 +1742,14 @@ __all__ = [
     "GetDivisionStandingsInput",
     "GetRoundInput",
     "GetTournamentInput",
+    "GetTournamentPlanInput",
     "MovePlayerInput",
     "OperationEntry",
     "OperationKind",
     "OperationRegistry",
     "PairRoundInput",
     "Precondition",
+    "PrepareTournamentInput",
     "ReconfigureTournamentInput",
     "RecordGameResultInput",
     "RecordMakeUpGameInput",

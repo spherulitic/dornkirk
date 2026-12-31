@@ -123,12 +123,17 @@ def test_failed_v2_migration_rolls_back_schema_changes_and_history() -> None:
     ]
 
     connection.execute("DROP TABLE rounds")
-    assert apply_migrations(connection, MIGRATIONS) == 3
-    assert _migration_versions(connection) == [1, 2, 3]
+    assert apply_migrations(connection, MIGRATIONS) == 4
+    assert _migration_versions(connection) == [1, 2, 3, 4]
     tables = _tables(connection)
     assert {"rounds", "round_participants", "boards", "board_outcomes", "standalone_outcomes"} <= (
         tables
     )
+    assert {
+        "prepared_plan_players",
+        "prepared_plan_divisions",
+        "pairing_schedule",
+    } <= tables
     round_columns = {
         str(row[1]) for row in connection.execute("PRAGMA table_info(rounds)").fetchall()
     }

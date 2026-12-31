@@ -13,6 +13,12 @@ public application API and a single SQLite tournament file, a client can:
 
 - create a tournament, configure its ruleset, format, divisions, roster, and default
   bye/forfeit spreads during setup, then start it with locked setup configuration;
+- prepare a setup-stage tournament at state version 1 directly from a validated E4.1
+  tournament plan (`prepare_tournament`) with one `tournament.prepare` audit entry,
+  deterministic ID allocation, persisted prepared-plan provenance/digest, and resolved
+  per-division/per-round pairing-schedule defaults; query the prepared provenance and
+  current effective plan/schedule via `get_tournament_plan`, and export complete plans
+  as deterministic TOML for handoff;
 - plan manual rounds in multiple independent divisions: draft boards with explicit board
   order and optional first-player orientation, standalone byes/forfeits, and whole-board
   or granular draft edits;
@@ -113,7 +119,7 @@ Generated `*.db` tournament files are ignored and must not be committed.
 
 ## Headless usage
 
-Tournament files are SQLite databases with a `.db` extension and schema version 3.
+Tournament files are SQLite databases with a `.db` extension and schema version 4.
 Creation refuses to overwrite an existing file. This example uses `wespa 0.1`, pairs a
 draft round through `pair_round` with one manual board, records a result, and reads
 standings:
@@ -188,10 +194,51 @@ results raise `PairingError` with structured `diagnostics` (stable `DiagnosticCo
 and context) for later explanation. Failed attempts write no plan, save, version increment,
 audit entry, or provenance. WESPA Swiss pairing remains unimplemented.
 
+### Tournament plans and preparation (E4.2)
+
+`TournamentService.prepare_tournament(plan, *, context)` (registry name
+`prepare_tournament`, input `PrepareTournamentInput(plan=...)`, policy `NONE`, typed
+`tournament.prepare` audit entry) resolves an E4.1 `TournamentPlan` through the pure
+resolver before allocating anything. It creates a setup-stage tournament at state version
+1 with the plan's name, ruleset, planned rounds, default spreads, ordered divisions and
+players (including authored display numbers, details, and WESPA IDs), and resolved
+per-division/per-round pairing-schedule policies as canonical strategy references/options
+JSON. Tournament, division, and player IDs are allocated once through `IdGenerator` in
+deterministic resolved order; previews reuse those exact IDs on apply, and proposals
+attribute the single audit entry with `proposal_id`. Invalid plans, grouping/schedule
+resolution failures, or a non-empty repository raise typed errors without writing state,
+audit history, or reading the clock; resolution failures happen before IDs are allocated.
+
+Prepared provenance is stored as `PreparedPlan` (domain value object): plan format
+version, canonical plan JSON, its SHA-256 digest, immutable plan-local player-key to
+`PlayerId` mapping, and immutable division-key to `DivisionId` mapping. Live schedule
+defaults are stored as `DivisionPairingSchedule`/`RoundPairingPolicy` value objects per
+division and round. All existing mutations preserve this plan state automatically.
+Setup renames, reorders, player edits/moves/renumbering, and removals update
+authoritative tournament state while leaving the original prepared provenance intact;
+removing a player also keeps the provenance mapping intact. Removing a division deletes
+its live schedule metadata, and a division added after prepare has no schedule entry.
+
+`TournamentService.get_tournament_plan()` (registry query `get_tournament_plan`, input
+`GetTournamentPlanInput()`, result `TournamentPlanView`) derives the current effective
+view from authoritative state plus stored schedule: existing plan-local player and
+division keys are preserved, players/divisions added later receive deterministic fallback
+keys (`player-<uuid>`, `division-<uuid>`), and current names, order, roster details,
+settings, and schedule policies are reflected. Original `PreparedPlan` provenance remains
+separate in `prepared_plan` (`None` for a manually created tournament). The view exposes
+structured `divisions`, live `schedule`, optional E4.1 `effective_plan` (when every
+current division is non-empty), and explicit `missing_schedule` entries for every current
+division/planned-round cell without a default (added divisions, increased planned-round
+counts, or manual tournaments). No policies are invented. `view.export_toml()` /
+`export_tournament_plan_toml(view)` validates completeness and resolution, then calls E4.1
+`emit_plan_toml`; incomplete/empty/unexportable views raise typed
+`TournamentPlanExportError` with actionable reasons. Malformed stored schedule options are
+reported as typed `TournamentPlanDerivationError`.
+
 ### Registry, previews, and proposals
 
-The application package registers every current public operation and query (40 entries:
-35 mutations and 5 queries) with frozen typed input contracts, deterministic
+The application package registers every current public operation and query (42 entries:
+36 mutations and 6 queries) with frozen typed input contracts, deterministic
 JSON-compatible schemas, preconditions/error shapes, and a central confirmation policy.
 Queries and routine mutations use `ConfirmationPolicy.NONE`; deliberate operations
 (`remove_player`, `start_tournament`, `start_round`, `withdraw_player`, `repair_round`,
@@ -296,8 +343,8 @@ stay distinct: `UnknownOperationError`, `InvalidOperationInputError`,
 `StaleProposalError`, `ConfirmationRequiredError`/`ConfirmationDeniedError`, domain
 errors, and `PairingError` diagnostics are not flattened into generic strings.
 
-No schema migration is needed for E6 proposals: the SQLite schema remains version 3 and
-proposal identity lives in the existing audit details column.
+No additional schema migration is needed for E6 proposals: plan persistence uses schema
+version 4, and proposal identity still lives in the existing audit details column.
 
 Runnable examples:
 
@@ -317,21 +364,30 @@ uv run python examples/pairing.py /tmp/dornkirk-pairing.db
 ### Tournament files and schema
 
 Each file stores one tournament, its divisions, roster, rounds, participants, boards,
-outcomes, audit entries, and migration history. Schema version 2 adds default bye/forfeit
-spreads (defaults `100` and `-100`), player `active`/`withdrawn` status, and the rounds,
-participants, boards, outcomes, and standalone-outcome tables with foreign-key, check, and
-trigger invariants. Schema version 3 adds optional immutable pairing provenance on rounds
-(ruleset identifier/version, strategy identifier/version, nullable integer seed, and exact
-canonical input snapshot) guarded by an all-or-none check constraint. `pair_round` writes
-provenance together with the draft plan; replacing the draft with another `pair_round`
-replaces it, direct manual draft edits clear it, and lifecycle/result/event-day operations
-preserve it. Opening a schema version 1 or 2 file upgrades it transactionally to version 3
-without losing state or audit history; existing rounds have no pairing provenance. Opening
-a file from a newer unsupported schema
-is refused. The database uses rollback (`DELETE`) journal mode and foreign keys, so a
-cleanly closed tournament is one portable file that can be copied and reopened; failed
-writes roll back both state and audit entry, and saves against a stale state version are
-refused.
+outcomes, prepared-plan provenance, pairing schedule defaults, audit entries, and migration
+history. Schema version 2 adds default bye/forfeit spreads (defaults `100` and `-100`),
+player `active`/`withdrawn` status, and the rounds, participants, boards, outcomes, and
+standalone-outcome tables with foreign-key, check, and trigger invariants. Schema version
+3 adds optional immutable pairing provenance on rounds (ruleset identifier/version,
+strategy identifier/version, nullable integer seed, and exact canonical input snapshot)
+guarded by an all-or-none check constraint. `pair_round` writes provenance together with
+the draft plan; replacing the draft with another `pair_round` replaces it, direct manual
+draft edits clear it, and lifecycle/result/event-day operations preserve it. Schema
+version 4 adds optional prepared-plan columns on the singleton `tournament` row
+(`prepared_plan_version`, `prepared_plan_json`, `prepared_plan_digest`) with an
+all-or-none/check constraint and digest format checks, immutable plan player/division key
+mapping tables (`prepared_plan_players`, `prepared_plan_divisions`) with plan-presence
+triggers and uniqueness constraints, and a per-division/per-round `pairing_schedule` table
+with foreign-key cascade on division removal and check constraints for positive rounds,
+non-empty strategy references, and JSON-object options. Plan metadata is loaded and
+validated as immutable domain values; corrupted/inconsistent rows raise
+`InvalidTournamentFileError`. Opening a schema version 1, 2, or 3 file upgrades it
+transactionally to version 4 without losing state, rounds, outcomes, pairing provenance,
+or audit history; existing tournaments have no prepared plan or schedule rows. Opening a
+file from a newer unsupported schema is refused. The database uses rollback (`DELETE`)
+journal mode and foreign keys, so a cleanly closed tournament is one portable file that
+can be copied and reopened; failed writes roll back both state and audit entry, and saves
+against a stale state version are refused.
 
 The examples and the end-to-end E1 setup, E2 tournament, E3 pairing, and E6
 proposal/confirmation workflows are exercised by the test suite, including persisted

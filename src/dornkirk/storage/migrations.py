@@ -317,6 +317,137 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=4,
+        name="prepared plan provenance and pairing schedule",
+        statements=(
+            "ALTER TABLE tournament ADD COLUMN prepared_plan_version INTEGER",
+            "ALTER TABLE tournament ADD COLUMN prepared_plan_json TEXT",
+            """
+            ALTER TABLE tournament ADD COLUMN prepared_plan_digest TEXT
+                CONSTRAINT tournament_prepared_plan_all_or_none CHECK (
+                    (
+                        prepared_plan_version IS NULL
+                        AND prepared_plan_json IS NULL
+                        AND prepared_plan_digest IS NULL
+                    )
+                    OR (
+                        typeof(prepared_plan_version) = 'integer'
+                        AND prepared_plan_version > 0
+                        AND typeof(prepared_plan_json) = 'text'
+                        AND length(trim(prepared_plan_json)) > 0
+                        AND json_valid(prepared_plan_json)
+                        AND substr(ltrim(prepared_plan_json), 1, 1) = '{'
+                        AND typeof(prepared_plan_digest) = 'text'
+                        AND length(prepared_plan_digest) = 64
+                        AND prepared_plan_digest NOT GLOB '*[^0-9a-f]*'
+                    )
+                )
+            """,
+            """
+            CREATE TABLE prepared_plan_players (
+                tournament_id TEXT NOT NULL
+                    REFERENCES tournament(id) ON DELETE CASCADE,
+                player_key TEXT NOT NULL CHECK (length(trim(player_key)) > 0),
+                player_id TEXT NOT NULL CHECK (length(trim(player_id)) > 0),
+                PRIMARY KEY (tournament_id, player_key)
+            )
+            """,
+            """
+            CREATE UNIQUE INDEX prepared_plan_players_player_unique
+                ON prepared_plan_players (tournament_id, player_id)
+            """,
+            """
+            CREATE TABLE prepared_plan_divisions (
+                tournament_id TEXT NOT NULL
+                    REFERENCES tournament(id) ON DELETE CASCADE,
+                division_key TEXT NOT NULL CHECK (length(trim(division_key)) > 0),
+                division_id TEXT NOT NULL CHECK (length(trim(division_id)) > 0),
+                PRIMARY KEY (tournament_id, division_key)
+            )
+            """,
+            """
+            CREATE UNIQUE INDEX prepared_plan_divisions_division_unique
+                ON prepared_plan_divisions (tournament_id, division_id)
+            """,
+            """
+            CREATE TRIGGER prepared_plan_players_require_plan
+            BEFORE INSERT ON prepared_plan_players
+            WHEN (
+                SELECT prepared_plan_version FROM tournament WHERE id = NEW.tournament_id
+            ) IS NULL
+            BEGIN
+                SELECT RAISE(ABORT, 'prepared plan players require a prepared plan');
+            END
+            """,
+            """
+            CREATE TRIGGER prepared_plan_players_require_plan_on_update
+            BEFORE UPDATE ON prepared_plan_players
+            WHEN (
+                SELECT prepared_plan_version FROM tournament WHERE id = NEW.tournament_id
+            ) IS NULL
+            BEGIN
+                SELECT RAISE(ABORT, 'prepared plan players require a prepared plan');
+            END
+            """,
+            """
+            CREATE TRIGGER prepared_plan_divisions_require_plan
+            BEFORE INSERT ON prepared_plan_divisions
+            WHEN (
+                SELECT prepared_plan_version FROM tournament WHERE id = NEW.tournament_id
+            ) IS NULL
+            BEGIN
+                SELECT RAISE(ABORT, 'prepared plan divisions require a prepared plan');
+            END
+            """,
+            """
+            CREATE TRIGGER prepared_plan_divisions_require_plan_on_update
+            BEFORE UPDATE ON prepared_plan_divisions
+            WHEN (
+                SELECT prepared_plan_version FROM tournament WHERE id = NEW.tournament_id
+            ) IS NULL
+            BEGIN
+                SELECT RAISE(ABORT, 'prepared plan divisions require a prepared plan');
+            END
+            """,
+            """
+            CREATE TRIGGER tournament_prepared_plan_clear_guard
+            BEFORE UPDATE OF prepared_plan_version, prepared_plan_json, prepared_plan_digest
+            ON tournament
+            WHEN NEW.prepared_plan_version IS NULL AND (
+                EXISTS (
+                    SELECT 1 FROM prepared_plan_players
+                    WHERE tournament_id = NEW.id
+                )
+                OR EXISTS (
+                    SELECT 1 FROM prepared_plan_divisions
+                    WHERE tournament_id = NEW.id
+                )
+            )
+            BEGIN
+                SELECT RAISE(ABORT, 'prepared plan metadata cannot clear while mapping rows exist');
+            END
+            """,
+            """
+            CREATE TABLE pairing_schedule (
+                division_id TEXT NOT NULL
+                    REFERENCES divisions(id) ON DELETE CASCADE,
+                round_number INTEGER NOT NULL
+                    CHECK (typeof(round_number) = 'integer' AND round_number > 0),
+                strategy_identifier TEXT NOT NULL
+                    CHECK (length(trim(strategy_identifier)) > 0),
+                strategy_version TEXT NOT NULL
+                    CHECK (length(trim(strategy_version)) > 0),
+                options_json TEXT NOT NULL CHECK (
+                    length(trim(options_json)) > 0
+                    AND json_valid(options_json)
+                    AND substr(ltrim(options_json), 1, 1) = '{'
+                ),
+                PRIMARY KEY (division_id, round_number)
+            )
+            """,
+        ),
+    ),
 )
 
 

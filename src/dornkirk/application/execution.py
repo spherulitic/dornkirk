@@ -24,9 +24,11 @@ import sys
 import types
 import typing
 import uuid
+from collections.abc import Mapping as MappingABC
 
 from dornkirk.application.audit import AuditDetails, AuditEntry, RequestContext
 from dornkirk.application.errors import InvalidOperationInputError, UnknownOperationError
+from dornkirk.application.plan import TournamentPlanView
 from dornkirk.application.planning import MutationPlan
 from dornkirk.application.registry import (
     AuditHistoryInput,
@@ -34,6 +36,7 @@ from dornkirk.application.registry import (
     GetDivisionStandingsInput,
     GetRoundInput,
     GetTournamentInput,
+    GetTournamentPlanInput,
     OperationEntry,
     get_operation,
 )
@@ -42,7 +45,12 @@ from dornkirk.domain import Round, Tournament
 from dornkirk.rules import DivisionStandings
 
 type QueryResult = (
-    Tournament | Round | tuple[Round, ...] | DivisionStandings | tuple[AuditEntry, ...]
+    Tournament
+    | Round
+    | tuple[Round, ...]
+    | DivisionStandings
+    | tuple[AuditEntry, ...]
+    | TournamentPlanView
 )
 
 _MISSING = object()
@@ -86,9 +94,28 @@ def _index_path(parent: str, index: int) -> str:
     return f"{parent}[{index}]"
 
 
-def _validate_value(path: str, value: object, annotation: object) -> None:
+def _validate_value(
+    path: str,
+    value: object,
+    annotation: object,
+    alias_names: dict[str, object] | None = None,
+) -> None:
+    if isinstance(annotation, str):
+        if alias_names is None or annotation not in alias_names:
+            raise _Mismatch(annotation, path)
+        _validate_value(path, value, alias_names[annotation], alias_names)
+        return
     if isinstance(annotation, typing.TypeAliasType):
-        _validate_value(path, value, annotation.__value__)
+        names = {} if alias_names is None else alias_names
+        previous = names.get(annotation.__name__, _MISSING)
+        names[annotation.__name__] = annotation
+        try:
+            _validate_value(path, value, annotation.__value__, names)
+        finally:
+            if previous is _MISSING:
+                names.pop(annotation.__name__, None)
+            else:
+                names[annotation.__name__] = previous
         return
     if annotation is None or annotation is type(None):
         if value is not None:
@@ -103,7 +130,7 @@ def _validate_value(path: str, value: object, annotation: object) -> None:
         if origin is types.UnionType or origin is typing.Union:
             for branch in args:
                 try:
-                    _validate_value(path, value, branch)
+                    _validate_value(path, value, branch, alias_names)
                 except _Mismatch:
                     continue
                 return
@@ -120,19 +147,32 @@ def _validate_value(path: str, value: object, annotation: object) -> None:
                 return
             if len(args) == 2 and args[1] is Ellipsis:
                 for index, item in enumerate(value):
-                    _validate_value(_index_path(path, index), item, args[0])
+                    _validate_value(_index_path(path, index), item, args[0], alias_names)
                 return
             if len(value) != len(args):
                 raise _Mismatch(f"tuple of length {len(args)}", path)
             for index, (item, item_annotation) in enumerate(zip(value, args, strict=True)):
-                _validate_value(_index_path(path, index), item, item_annotation)
+                _validate_value(_index_path(path, index), item, item_annotation, alias_names)
             return
         if origin in (list, typing.Sequence):
             if not isinstance(value, list):
                 raise _Mismatch("list", path)
             if args:
                 for index, item in enumerate(value):
-                    _validate_value(_index_path(path, index), item, args[0])
+                    _validate_value(_index_path(path, index), item, args[0], alias_names)
+            return
+        if origin in (dict, MappingABC):
+            if not isinstance(value, MappingABC):
+                raise _Mismatch("mapping", path)
+            if not args:
+                return
+            key_type, value_type = args[0], args[1]
+            if key_type is not str:
+                raise _Mismatch("mapping with string keys", path)
+            for key, item in value.items():
+                if not isinstance(key, str):
+                    raise _Mismatch("str", path)
+                _validate_value(_child_path(path, key), item, value_type, alias_names)
             return
         raise _Mismatch(_expected(annotation), path)
 
@@ -179,6 +219,7 @@ def _validate_value(path: str, value: object, annotation: object) -> None:
                 _child_path(path, field.name),
                 getattr(value, field.name),
                 hint,
+                alias_names,
             )
         return
     raise _Mismatch(annotation.__name__, path)
@@ -267,6 +308,9 @@ def _dispatch_query(service: TournamentService, operation: str, arguments: objec
         case "get_tournament":
             assert isinstance(arguments, GetTournamentInput)
             return service.get_tournament()
+        case "get_tournament_plan":
+            assert isinstance(arguments, GetTournamentPlanInput)
+            return service.get_tournament_plan()
         case "audit_history":
             assert isinstance(arguments, AuditHistoryInput)
             return service.audit_history()

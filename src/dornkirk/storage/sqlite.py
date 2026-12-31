@@ -27,6 +27,7 @@ from dornkirk.domain import (
     ByeForfeitOutcome,
     Division,
     DivisionId,
+    DivisionPairingSchedule,
     DomainError,
     GameOutcome,
     PairingProvenance,
@@ -34,7 +35,9 @@ from dornkirk.domain import (
     PlayerDetails,
     PlayerId,
     PlayerStatus,
+    PreparedPlan,
     Round,
+    RoundPairingPolicy,
     RulesetRef,
     StandaloneOutcome,
     StandaloneOutcomeKind,
@@ -203,6 +206,8 @@ class SqliteTournamentRepository:
                 self._upsert_divisions(tournament)
                 self._upsert_players(tournament)
                 self._sync_rounds(tournament)
+                self._sync_schedule(tournament)
+                self._sync_prepared_plan(tournament)
                 self._insert_audit(audit_entry)
                 self._connection.execute("COMMIT")
             except BaseException:
@@ -244,10 +249,14 @@ class SqliteTournamentRepository:
                     expected_version=expected_version,
                     audit_entry=audit_entry,
                 )
+                if tournament.prepared_plan is None:
+                    self._delete_plan_mapping_rows(tournament.id)
                 self._update_tournament(tournament)
                 self._upsert_divisions(tournament)
                 self._upsert_players(tournament)
                 self._sync_rounds(tournament)
+                self._sync_schedule(tournament)
+                self._sync_prepared_plan(tournament)
                 self._delete_missing_children(current, tournament)
                 self._insert_audit(audit_entry)
                 self._connection.execute("COMMIT")
@@ -288,14 +297,25 @@ class SqliteTournamentRepository:
         if self._connection.in_transaction:
             self._connection.execute("ROLLBACK")
 
+    @staticmethod
+    def _prepared_plan_values(
+        tournament: Tournament,
+    ) -> tuple[int | None, str | None, str | None]:
+        prepared = tournament.prepared_plan
+        if prepared is None:
+            return (None, None, None)
+        return (prepared.plan_version, prepared.canonical_json, prepared.digest)
+
     def _insert_tournament(self, tournament: Tournament) -> None:
+        plan_version, plan_json, plan_digest = self._prepared_plan_values(tournament)
         self._connection.execute(
             """
             INSERT INTO tournament (
                 singleton, id, name, ruleset_identifier, ruleset_version,
                 planned_rounds, status, state_version,
-                default_bye_spread, default_forfeit_spread
-            ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                default_bye_spread, default_forfeit_spread,
+                prepared_plan_version, prepared_plan_json, prepared_plan_digest
+            ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 str(tournament.id),
@@ -307,16 +327,22 @@ class SqliteTournamentRepository:
                 tournament.state_version,
                 tournament.default_bye_spread,
                 tournament.default_forfeit_spread,
+                plan_version,
+                plan_json,
+                plan_digest,
             ),
         )
 
     def _update_tournament(self, tournament: Tournament) -> None:
+        plan_version, plan_json, plan_digest = self._prepared_plan_values(tournament)
         self._connection.execute(
             """
             UPDATE tournament
             SET name = ?, ruleset_identifier = ?, ruleset_version = ?,
                 planned_rounds = ?, status = ?, state_version = ?,
-                default_bye_spread = ?, default_forfeit_spread = ?
+                default_bye_spread = ?, default_forfeit_spread = ?,
+                prepared_plan_version = ?, prepared_plan_json = ?,
+                prepared_plan_digest = ?
             WHERE singleton = 1
             """,
             (
@@ -328,8 +354,116 @@ class SqliteTournamentRepository:
                 tournament.state_version,
                 tournament.default_bye_spread,
                 tournament.default_forfeit_spread,
+                plan_version,
+                plan_json,
+                plan_digest,
             ),
         )
+
+    def _delete_plan_mapping_rows(self, tournament_id: TournamentId) -> None:
+        self._connection.execute(
+            "DELETE FROM prepared_plan_players WHERE tournament_id = ?",
+            (str(tournament_id),),
+        )
+        self._connection.execute(
+            "DELETE FROM prepared_plan_divisions WHERE tournament_id = ?",
+            (str(tournament_id),),
+        )
+
+    def _sync_prepared_plan(self, tournament: Tournament) -> None:
+        prepared = tournament.prepared_plan
+        if prepared is None:
+            self._delete_plan_mapping_rows(tournament.id)
+            return
+        tournament_key = str(tournament.id)
+        existing_players = {
+            str(row[0])
+            for row in self._connection.execute(
+                "SELECT player_key FROM prepared_plan_players WHERE tournament_id = ?",
+                (tournament_key,),
+            ).fetchall()
+        }
+        desired_players = {
+            key: str(player_id) for key, player_id in prepared.player_ids_by_key.items()
+        }
+        for player_key in sorted(existing_players - set(desired_players)):
+            self._connection.execute(
+                "DELETE FROM prepared_plan_players WHERE tournament_id = ? AND player_key = ?",
+                (tournament_key, player_key),
+            )
+        for player_key in sorted(desired_players):
+            self._connection.execute(
+                """
+                INSERT INTO prepared_plan_players (tournament_id, player_key, player_id)
+                VALUES (?, ?, ?)
+                ON CONFLICT(tournament_id, player_key) DO UPDATE SET
+                    player_id = excluded.player_id
+                """,
+                (tournament_key, player_key, desired_players[player_key]),
+            )
+
+        existing_divisions = {
+            str(row[0])
+            for row in self._connection.execute(
+                "SELECT division_key FROM prepared_plan_divisions WHERE tournament_id = ?",
+                (tournament_key,),
+            ).fetchall()
+        }
+        desired_divisions = {
+            key: str(division_id) for key, division_id in prepared.division_ids_by_key.items()
+        }
+        for division_key in sorted(existing_divisions - set(desired_divisions)):
+            self._connection.execute(
+                "DELETE FROM prepared_plan_divisions WHERE tournament_id = ? AND division_key = ?",
+                (tournament_key, division_key),
+            )
+        for division_key in sorted(desired_divisions):
+            self._connection.execute(
+                """
+                INSERT INTO prepared_plan_divisions (tournament_id, division_key, division_id)
+                VALUES (?, ?, ?)
+                ON CONFLICT(tournament_id, division_key) DO UPDATE SET
+                    division_id = excluded.division_id
+                """,
+                (tournament_key, division_key, desired_divisions[division_key]),
+            )
+
+    def _sync_schedule(self, tournament: Tournament) -> None:
+        desired: dict[tuple[str, int], RoundPairingPolicy] = {}
+        for schedule in tournament.pairing_schedule:
+            for policy in schedule.rounds:
+                desired[(str(schedule.division_id), policy.round_number)] = policy
+        existing = {
+            (str(row[0]), int(row[1]))
+            for row in self._connection.execute(
+                "SELECT division_id, round_number FROM pairing_schedule"
+            ).fetchall()
+        }
+        for division_id, round_number in sorted(existing - set(desired)):
+            self._connection.execute(
+                "DELETE FROM pairing_schedule WHERE division_id = ? AND round_number = ?",
+                (division_id, round_number),
+            )
+        for (division_id, round_number), policy in sorted(desired.items()):
+            self._connection.execute(
+                """
+                INSERT INTO pairing_schedule (
+                    division_id, round_number,
+                    strategy_identifier, strategy_version, options_json
+                ) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(division_id, round_number) DO UPDATE SET
+                    strategy_identifier = excluded.strategy_identifier,
+                    strategy_version = excluded.strategy_version,
+                    options_json = excluded.options_json
+                """,
+                (
+                    division_id,
+                    round_number,
+                    policy.strategy_identifier,
+                    policy.strategy_version,
+                    policy.options_json,
+                ),
+            )
 
     def _delete_missing_children(self, current: Tournament, updated: Tournament) -> None:
         new_player_ids = {
@@ -664,13 +798,38 @@ class SqliteTournamentRepository:
             """
             SELECT id, name, ruleset_identifier, ruleset_version,
                    planned_rounds, status, state_version,
-                   default_bye_spread, default_forfeit_spread
+                   default_bye_spread, default_forfeit_spread,
+                   prepared_plan_version, prepared_plan_json, prepared_plan_digest
             FROM tournament
             WHERE singleton = 1
             """
         ).fetchone()
         if row is None:
             raise TournamentNotFoundError
+
+        tournament_key = str(row[0])
+        plan_player_rows = self._connection.execute(
+            """
+            SELECT tournament_id, player_key, player_id
+            FROM prepared_plan_players
+            ORDER BY tournament_id ASC, player_key ASC
+            """
+        ).fetchall()
+        plan_division_rows = self._connection.execute(
+            """
+            SELECT tournament_id, division_key, division_id
+            FROM prepared_plan_divisions
+            ORDER BY tournament_id ASC, division_key ASC
+            """
+        ).fetchall()
+        schedule_rows = self._connection.execute(
+            """
+            SELECT division_id, round_number,
+                   strategy_identifier, strategy_version, options_json
+            FROM pairing_schedule
+            ORDER BY division_id ASC, round_number ASC
+            """
+        ).fetchall()
 
         division_rows = self._connection.execute(
             """
@@ -949,6 +1108,70 @@ class SqliteTournamentRepository:
                 )
                 for division_row in division_rows
             )
+
+            plan_values = (row[9], row[10], row[11])
+            player_ids_by_key: dict[str, PlayerId] = {}
+            division_ids_by_key: dict[str, DivisionId] = {}
+            for plan_row in plan_player_rows:
+                if str(plan_row[0]) != tournament_key:
+                    raise ValueError(
+                        f"prepared plan player mapping references unknown tournament {plan_row[0]}"
+                    )
+                player_ids_by_key[str(plan_row[1])] = PlayerId(UUID(str(plan_row[2])))
+            for plan_row in plan_division_rows:
+                if str(plan_row[0]) != tournament_key:
+                    raise ValueError(
+                        f"prepared plan division mapping references unknown tournament "
+                        f"{plan_row[0]}"
+                    )
+                division_ids_by_key[str(plan_row[1])] = DivisionId(UUID(str(plan_row[2])))
+
+            prepared_plan: PreparedPlan | None
+            if all(value is None for value in plan_values):
+                if player_ids_by_key or division_ids_by_key:
+                    raise ValueError("prepared plan mapping rows exist without a prepared plan")
+                prepared_plan = None
+            else:
+                plan_version_raw, plan_json_raw, plan_digest_raw = plan_values
+                if plan_version_raw is None or plan_json_raw is None or plan_digest_raw is None:
+                    raise ValueError("incomplete prepared plan columns")
+                if not player_ids_by_key:
+                    raise ValueError("prepared plan has no player key mappings")
+                prepared_plan = PreparedPlan(
+                    plan_version=_require_integer(
+                        plan_version_raw,
+                        "prepared_plan_version",
+                    ),
+                    canonical_json=str(plan_json_raw),
+                    digest=str(plan_digest_raw),
+                    player_ids_by_key=player_ids_by_key,
+                    division_ids_by_key=division_ids_by_key,
+                )
+
+            policies_by_division: dict[str, list[RoundPairingPolicy]] = {}
+            for schedule_row in schedule_rows:
+                division_key = str(schedule_row[0])
+                if division_key not in division_ids:
+                    raise ValueError(f"pairing schedule references unknown division {division_key}")
+                policies_by_division.setdefault(division_key, []).append(
+                    RoundPairingPolicy(
+                        round_number=_require_integer(
+                            schedule_row[1],
+                            "pairing schedule round_number",
+                        ),
+                        strategy_identifier=str(schedule_row[2]),
+                        strategy_version=str(schedule_row[3]),
+                        options_json=str(schedule_row[4]),
+                    )
+                )
+            pairing_schedule = tuple(
+                DivisionPairingSchedule(
+                    division_id=DivisionId(UUID(division_key)),
+                    rounds=tuple(policies),
+                )
+                for division_key, policies in sorted(policies_by_division.items())
+            )
+
             return Tournament(
                 id=TournamentId(UUID(str(row[0]))),
                 name=str(row[1]),
@@ -962,6 +1185,8 @@ class SqliteTournamentRepository:
                     "default_forfeit_spread",
                 ),
                 divisions=divisions,
+                prepared_plan=prepared_plan,
+                pairing_schedule=pairing_schedule,
             )
         except (DomainError, KeyError, TypeError, ValueError) as exc:
             raise InvalidTournamentFileError(

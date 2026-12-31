@@ -12,7 +12,7 @@ behavior.
 - **The engine does not require an LLM.** Domain, application, storage, rules, and future
   simulation tests run without a model provider.
 - **A tournament is a local record.** Each tournament is stored in one SQLite database
-  file (schema version 3) that can be copied, archived, and inspected independently.
+  file (schema version 4) that can be copied, archived, and inspected independently.
 - **Changes are explicit and attributable.** Every successful mutation records who or
   what requested it, which operation ran, and what changed.
 - **Rules and draws are reproducible.** The `wespa 0.1` profile is pure and versioned.
@@ -23,10 +23,11 @@ behavior.
 
 | Area | Status | Responsibility |
 |---|---|---|
-| `domain` | Implemented | Immutable tournament, division, player, round, board, and outcome models; typed identifiers, errors, roster and lifecycle rules, derived round status, event-day rules, repairs, conversions, withdrawals/re-entry, and completion/reopen. No I/O. |
-| `application` | Implemented | Per-tournament setup, round, pairing, result, correction, and event-day operations and queries; attribution and audit records; clock/ID protocols; repository contract with an in-memory implementation; operation/query registry, deterministic schemas, confirmation policy metadata, human-reference resolution helpers, pure mutation planning/preview, registry-backed dispatch, and the session-scoped proposal/confirmation client. Uses `rules` to answer standings queries and `pairing` to project, validate, and persist draft pairings. |
+| `domain` | Implemented | Immutable tournament, division, player, round, board, and outcome models; typed identifiers, errors, roster and lifecycle rules, derived round status, event-day rules, repairs, conversions, withdrawals/re-entry, completion/reopen, and optional prepared-plan provenance and pairing-schedule value objects. No I/O. |
+| `tournament_plan` | Implemented | Self-contained pure versioned tournament-plan model, TOML/JSON parse and canonical serialization, grouping resolution, schedule resolution, deterministic TOML emission, and plan digests. Imports only the standard library and its own package. |
+| `application` | Implemented | Per-tournament setup, plan preparation, effective-plan derivation/export, round, pairing, result, correction, and event-day operations and queries; attribution and audit records; clock/ID protocols; repository contract with an in-memory implementation; operation/query registry, deterministic schemas, confirmation policy metadata, human-reference resolution helpers, pure mutation planning/preview, registry-backed dispatch, and the session-scoped proposal/confirmation client. Uses `rules` to answer standings queries, `pairing` to project, validate, and persist draft pairings, and `tournament_plan` to resolve and serialize plans. |
 | `rules` | Implemented | Pure, versioned scoring profiles and derived division standings. Imports only `domain`; no I/O. Currently registers `wespa 0.1`. |
-| `storage` | Implemented | One-file SQLite repository at schema version 3, transactional migrations, audit persistence, constraint enforcement, and optimistic version checks. |
+| `storage` | Implemented | One-file SQLite repository at schema version 4, transactional migrations, prepared-plan/schedule persistence, audit persistence, constraint enforcement, and optimistic version checks. |
 | `pairing` | Implemented | Self-contained pure pairing contracts, shared validation, canonical request serialization, and baseline manual, seeded-random, and round-robin strategies. Imports only the standard library and its own package. |
 | `reports` | Planned | Deterministic pairing sheets, standings, and printable or machine-readable artifacts. |
 | `simulation` | Planned | Deterministic tournament lab/event simulation built on application operations without a model provider. |
@@ -61,9 +62,12 @@ tui / assistant (planned)
   through registered ruleset profiles.
 - `pairing` imports only the standard library and its own package; it has no dependency on
   `domain`, `rules`, `application`, `storage`, storage files, or any front end.
+- `tournament_plan` imports only the standard library and its own package; it has no
+  dependency on domain, rules, application, storage, or any front end.
 - `application` imports `domain`, `rules` (it calls `calculate_standings` for standings
-  queries and pairing request projection), and `pairing` (request/result contracts,
-  serialization, dispatch, and validation), and defines the repository protocol it needs.
+  queries and pairing request projection), `pairing` (request/result contracts,
+  serialization, dispatch, and validation), and `tournament_plan` (plan resolution and
+  canonical serialization/emission), and defines the repository protocol it needs.
 - `storage` imports `application` and `domain` types to implement that protocol. Domain,
   rules, pairing, and application code never import storage.
 - Future front ends and adapters reach tournament state through application operations
@@ -75,8 +79,9 @@ State changes go through named methods on `TournamentService`. Read-only queries
 the current immutable domain snapshot, ordered audit history, individual rounds, division
 rounds, or derived standings; queries never increment versions or write audit entries.
 
-The service covers setup (`create_tournament`, `reconfigure_tournament`, division/player
-operations), lifecycle (`start_tournament`, `complete_tournament`, `reopen_tournament`),
+The service covers setup (`create_tournament`, `prepare_tournament`,
+`reconfigure_tournament`, division/player operations), lifecycle (`start_tournament`,
+`complete_tournament`, `reopen_tournament`),
 round planning and execution (`create_round`, draft board/standalone edits, `pair_round`,
 `start_round`),
 result entry and corrections (`record_game_result`, `record_no_show`,
@@ -84,7 +89,7 @@ result entry and corrections (`record_game_result`, `record_no_show`,
 `correct_standalone_outcome_spread`), event-day operations (`repair_round`,
 `record_make_up_game`, `convert_game_to_bye_forfeit`, `withdraw_player`,
 `reinstate_player`), and queries (`get_tournament`, `audit_history`, `get_round`,
-`get_division_rounds`, `get_division_standings`).
+`get_division_rounds`, `get_division_standings`, `get_tournament_plan`).
 
 Every mutation receives a `RequestContext` identifying an actor and whether the source is
 a human, automated runner, or assistant. A successful mutation:
@@ -157,10 +162,49 @@ starting rounds, recording results/corrections/repairs, withdrawals/reinstatemen
 tournament lifecycle operations preserve it. The process is deterministic and reproducible
 for a given snapshot, strategy, options, and seed.
 
+### Tournament plan preparation, persistence, and effective view (E4.2)
+
+The pure `tournament_plan` package owns the plan model, parsing/canonical JSON/TOML
+emission, grouping, schedule resolution, and plan digests. Domain `PreparedPlan` stores
+the original provenance atomically with the tournament: format version, canonical plan
+JSON, matching SHA-256 digest, immutable player-key to `PlayerId` mapping, and immutable
+division-key to `DivisionId` mapping. Live schedule defaults are domain
+`DivisionPairingSchedule`/`RoundPairingPolicy` values keyed by division ID and positive
+round number with strategy identifier/version and canonical JSON-object options. Both are
+optional fields on the immutable `Tournament` aggregate (empty/`None` for manually created
+tournaments), so all existing snapshot/replace operations preserve them; division
+removal explicitly drops that division's schedule entry, adding a division leaves it
+unscheduled, and removing a player leaves provenance mappings intact.
+
+`prepare_tournament(plan, *, context)` is a registry mutation with policy `NONE`,
+preconditions `tournament_absent` and `valid_tournament_plan`, and audit operation
+`tournament.prepare`. Its pure planner validates/resolves the plan first (invalid
+grouping, manual draws, schedule coverage, or options raise `PlanValidationError` before
+any ID allocation), rejects a non-empty repository with `TournamentAlreadyExistsError`,
+and allocates tournament/division/player IDs once in resolved display order. It creates a
+setup-stage tournament at state version 1 with persisted provenance and resolved schedule,
+returning exactly the previewed target on apply; proposal execution adds `proposal_id`
+attribution. No state, audit entry, clock read, or ID allocation occurs on failure.
+
+`get_tournament_plan()` is a side-effect-free registered query returning
+`TournamentPlanView`: original `prepared_plan` provenance (or `None` for a manually
+created tournament), structured current `divisions` and live `schedule`, an optional
+E4.1 `effective_plan` when every current division has players, and explicit
+`missing_schedule` entries for current division/planned-round cells without defaults
+(added divisions, added planned rounds, or manual tournaments). Effective derivation
+preserves plan-local keys for existing prepared players/divisions, assigns deterministic
+fallback keys (`player-<uuid>`, `division-<uuid>`) to later additions, and reflects
+current names, order, roster membership/details, and settings while keeping the original
+provenance unchanged. `export_tournament_plan_toml(view)` / `view.export_toml()` refuses
+incomplete/empty/invalid plans with typed `TournamentPlanExportError` and otherwise emits
+deterministic E4.1 TOML via `emit_plan_toml`; malformed stored schedule options raise
+typed `TournamentPlanDerivationError`. The E6 schema generator handles recursive
+`PlanOptionValue`/future-strategy options with deterministic `$defs`/`$ref` entries.
+
 ### Registry, schemas, policies, and references (E6.1)
 
 `dornkirk.application` registers every current public service operation and query as
-stable names (40 entries: 35 mutations and 5 queries), with frozen typed input
+stable names (42 entries: 36 mutations and 6 queries), with frozen typed input
 contracts, deterministic JSON-compatible input/result schemas generated by standard-library
 introspection, preconditions, error shapes, and per-operation audit operation names.
 `OperationEntry.kind` separates side-effect-free queries (`OperationKind.QUERY`) from
@@ -373,17 +417,23 @@ display number ascending, then stable player ID as display fallback. Players equ
 points and spread share a standard competition rank (for example `1, 2, 2, 4`); display
 number and player ID only order tied rows. Ratings and prize rankings are not derived.
 
-## SQLite persistence (schema version 3)
+## SQLite persistence (schema version 4)
 
 Each SQLite file holds one tournament, its divisions, roster, rounds, participants, boards,
 outcomes, audit entries, and migration history. The repository applies schema migrations
 transactionally when a file is created or opened.
 
-Schema version 3 contains:
+Schema version 4 contains:
 
 - `tournament`: one singleton row with name, ruleset identifier/version, planned rounds,
-  status, state version, and `default_bye_spread` / `default_forfeit_spread` (SQL defaults
-  `100` and `-100`);
+  status, state version, `default_bye_spread` / `default_forfeit_spread` (SQL defaults
+  `100` and `-100`), and optional prepared-plan columns (`prepared_plan_version`,
+  `prepared_plan_json`, `prepared_plan_digest`) guarded by an all-or-none/check
+  constraint with JSON-object, positive-version, and lowercase SHA-256 digest checks;
+- `prepared_plan_players` and `prepared_plan_divisions`: immutable provenance key mappings
+  tied to the tournament row by cascade foreign keys, unique key/id constraints, and
+  triggers requiring a prepared plan; mapping rows intentionally do not reference current
+  players/divisions so removed setup entities remain in original provenance;
 - `divisions`: display order and case-insensitive unique name per tournament;
 - `players`: division membership, per-division unique display number, WESPA ID partial
   unique index, details, and `status` (`active`/`withdrawn`, default `active`);
@@ -404,6 +454,10 @@ Schema version 3 contains:
   constraints and foreign keys;
 - `standalone_outcomes`: one row per player/round with kind (`bye`/`forfeit`) and signed
   spread;
+- `pairing_schedule`: per-division/per-round default strategy identifier/version and
+  canonical JSON-object options keyed by `(division_id, round_number)`, with a
+  `divisions(id) ON DELETE CASCADE` foreign key, positive-integer round check, non-empty
+  strategy checks, and JSON-object option checks;
 - `audit_entries` and `schema_migrations`.
 
 Foreign keys, uniqueness constraints, and triggers protect invariants: participants and
@@ -413,16 +467,22 @@ and board bye/forfeit outcomes require the bye player to be on that board.
 Migration version 2 is additive from version 1: it adds default spreads, player status,
 and the round/board/outcome tables. Migration version 3 is additive from version 2: it
 adds the pairing-provenance columns to `rounds`; existing rounds migrate with no
-provenance. Existing version 1 and 2 files upgrade on open while keeping their tournament
-state, divisions, players, rounds, outcomes, and audit history; old rows receive default
-spreads `100`/`-100`, `active` status, and no provenance. Each migration runs in its own
-transaction, so a failed migration rolls back both its DDL and its migration-history
-entry. Opening a file made by a newer schema is refused, and non-contiguous migration
-history is rejected.
+provenance. Migration version 4 is additive from version 3: it adds the prepared-plan
+columns, provenance mapping tables/triggers, and `pairing_schedule` table; existing
+tournaments migrate with no prepared plan and no schedule rows. Existing version 1, 2,
+and 3 files upgrade on open while keeping their tournament state, divisions, players,
+rounds, outcomes, pairing provenance, and audit history; old rows receive default spreads
+`100`/`-100`, `active` status, and no pending provenance where absent. Each migration runs
+in its own transaction, so a failed migration rolls back both its DDL and its
+migration-history entry. Opening a file made by a newer schema is refused, and
+non-contiguous migration history is rejected.
 
-The E6 operation registry, previews, and in-memory proposal lifecycle require no schema
-migration: the schema remains version 3, and proposal-executed audit entries store the
-structured `proposal_id` alongside existing details in the audit details JSON column.
+The E6 operation registry, previews, and in-memory proposal lifecycle require no separate
+schema migration beyond version 4: proposal-executed audit entries store the structured
+`proposal_id` alongside existing details in the audit details JSON column. Prepared-plan
+and schedule rows are synchronized using natural-key upserts/selective deletes so
+unchanged schedule/mapping rows keep SQLite row identity, and clearing a plan removes its
+mapping rows before nulling tournament columns.
 
 Writes use explicit transactions that commit tournament rows and the matching audit entry
 atomically or roll everything back. `validate_save` checks the expected state version, the
@@ -453,21 +513,24 @@ history. A future multi-user service will be the single writer for a tournament 
   exclusion/withdrawn eligibility), all baseline strategies through `pair_round`, manual
   and strategy failure diagnostics, invalid result rejection, no-mutation failure atomicity,
   replacement/default bye spread/provenance clearing and preservation, and typed lifecycle
-  refusals. Registry/schema/reference tests cover all 40 entries, deterministic JSON
-  schemas, policy classification, preconditions/error shapes, and reference resolution.
+  refusals. Registry/schema/reference tests cover all 42 entries, deterministic JSON
+  schemas (including cycle-safe recursive plan schemas), policy classification, preconditions/error shapes, and reference resolution.
   Planning/dispatch tests preview every registered mutation, check no writes/clock reads,
   verify preview IDs/plans match direct execution, and exercise stale plans and query
   dispatch. Proposal tests cover typed previews, injectable proposal IDs, routine policy
   with ignored handlers, deliberate missing-handler/denial/later-approval flows, scripted
   and auto-confirm handlers with automated context, stale and stale-initial rejection,
   idempotent repeated confirmation with recorded outcomes, audit `proposal_id`/collision
-  handling, and typed error/diagnostic preservation.
+  handling, and typed error/diagnostic preservation. Plan tests cover domain
+  provenance/schedule validation and preservation, preparation preview/direct/proposal
+  parity, effective-plan derivation/export, manual-tournament behavior, and schema v4
+  storage/corruption behavior.
 - Pairing tests exercise the self-contained contract, canonical serialization, validator,
   import boundary, and manual/seeded-random/round-robin strategies without a database or
   application object.
 - Storage tests use real temporary SQLite files and cover migration rollback, schema
-  refusal, version 1 and 2 to 3 migrations, persistence round trips for all round/outcome
-  and pairing-provenance data, file copying, constraint and trigger enforcement,
+  refusal, version 1, 2, and 3 to 4 migrations, persistence round trips for all round/outcome,
+  pairing-provenance, prepared-plan, and schedule data, file copying, constraint and trigger enforcement,
   transaction rollback, stale saves, and row-identity preservation.
 - The E1 acceptance test drives the public API against a real SQLite file, exercises the
   complete setup workflow including refused changes, copies the closed database, reopens
