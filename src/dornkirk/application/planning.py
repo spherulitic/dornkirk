@@ -25,8 +25,8 @@ from dornkirk.application.errors import (
     TournamentNotFoundError,
 )
 from dornkirk.application.pairing import (
-    build_pairing_request,
     generate_pairing,
+    prepare_pairing_request_for_round,
     translate_pairing_result,
 )
 from dornkirk.application.plan import prepare_tournament_from_plan
@@ -95,7 +95,7 @@ from dornkirk.domain import (
     TournamentNotInProgressError,
     TournamentStatus,
 )
-from dornkirk.pairing import serialize_request, serialize_trace
+from dornkirk.pairing import QuartileOptions, serialize_request, serialize_trace
 from dornkirk.tournament_plan import TournamentPlan
 
 
@@ -695,7 +695,7 @@ def _plan_pair_round(current: Tournament, arguments: PairRoundInput) -> _Transit
     if before_round.status is not RoundStatus.DRAFT:
         raise RoundStateError("pair a round", before_round.number, before_round.status.value)
 
-    request = build_pairing_request(
+    request = prepare_pairing_request_for_round(
         current,
         division,
         before_round,
@@ -749,6 +749,18 @@ def _plan_pair_round(current: Tournament, arguments: PairRoundInput) -> _Transit
             ("trace", serialize_trace(result.trace)),
         )
     )
+    if isinstance(request.options, QuartileOptions):
+        block_start = (
+            before_round.number
+            if request.options.block_start_round is None
+            else request.options.block_start_round
+        )
+        details.extend(
+            (
+                ("block_start_round", block_start),
+                ("round_offset", before_round.number - block_start + 1),
+            )
+        )
     return _Transition(updated, tuple(details))
 
 
