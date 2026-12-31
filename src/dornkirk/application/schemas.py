@@ -9,6 +9,7 @@ properties follow dataclass declaration order.
 import dataclasses
 import datetime
 import enum
+import importlib
 import sys
 import types
 import typing
@@ -38,15 +39,37 @@ def _json_literal(value: object) -> JsonValue:
     raise TypeError(f"Value {value!r} is not JSON-serializable.")
 
 
-def _fallback_namespace() -> dict[str, object]:
-    import dornkirk.domain
-    import dornkirk.pairing
-    import dornkirk.rules
+_FALLBACK_MODULES = (
+    "dornkirk.domain",
+    "dornkirk.pairing",
+    "dornkirk.rules",
+    "dornkirk.application",
+)
+
+
+def _module_namespace(module_name: str) -> dict[str, object]:
+    try:
+        module = importlib.import_module(module_name)
+    except ImportError:
+        return {}
+    return dict(vars(module))
+
+
+def _fallback_namespace(cls: type[object]) -> dict[str, object]:
+    """Prefer names visible from the dataclass's own package before other packages."""
+    module_name = cls.__module__
+    package_name = module_name.rsplit(".", 1)[0] if "." in module_name else None
+    candidate_modules: list[str] = []
+    if package_name is not None:
+        candidate_modules.append(package_name)
+    for fallback in _FALLBACK_MODULES:
+        if fallback not in candidate_modules:
+            candidate_modules.append(fallback)
 
     namespace: dict[str, object] = {}
-    namespace.update(vars(dornkirk.domain))
-    namespace.update(vars(dornkirk.pairing))
-    namespace.update(vars(dornkirk.rules))
+    for candidate in candidate_modules:
+        for name, value in _module_namespace(candidate).items():
+            namespace.setdefault(name, value)
     return namespace
 
 
@@ -59,7 +82,7 @@ def _resolved_hints(cls: type[object]) -> dict[str, object]:
         hints = typing.get_type_hints(
             cls,
             globalns=globalns,
-            localns=_fallback_namespace(),
+            localns=_fallback_namespace(cls),
         )
     return {name: hint for name, hint in hints.items()}
 

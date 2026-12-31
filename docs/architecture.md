@@ -159,7 +159,7 @@ for a given snapshot, strategy, options, and seed.
 
 E6.1 adds the typed operation/query registry, deterministic input/result schemas,
 confirmation-policy metadata, and reference-resolution helpers on top of these operations.
-E6.2 and E6.3 will add previewing and stored proposals for LLM tools and other clients.
+E6.2 and E6.3 will add previewing and proposal flows for LLM tools and other clients.
 
 ## Tournament and round lifecycle
 

@@ -1,6 +1,6 @@
 import json
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 import pytest
@@ -15,15 +15,19 @@ from dornkirk.application import (
     result_schema,
     schema_for_type,
 )
+from dornkirk.application.schemas import _resolved_hints
 from dornkirk.domain import (
     Board,
     DivisionId,
+    PairingProvenance,
     PlayerId,
     PlayerStatus,
     StandaloneOutcomeKind,
     TournamentId,
 )
+from dornkirk.domain import RulesetRef as DomainRulesetRef
 from dornkirk.pairing import Diagnostic, DiagnosticCode
+from dornkirk.pairing import RulesetRef as PairingRulesetRef
 
 
 def _obj(value: object) -> dict[str, Any]:
@@ -226,3 +230,16 @@ def test_schema_generation_rejects_unsupported_types() -> None:
         schema_for_type(dict[int, str])
     with pytest.raises(UnknownOperationError):
         input_schema("not_an_operation")
+
+
+def test_forward_reference_hints_prefer_the_owning_package() -> None:
+    resolved = _resolved_hints(PairingProvenance)
+    resolved_ruleset = resolved["ruleset"]
+    assert resolved_ruleset is DomainRulesetRef
+    assert resolved_ruleset is not cast(object, PairingRulesetRef)
+    assert DomainRulesetRef.__module__ == "dornkirk.domain.tournament"
+
+    provenance_schema = schema_for_type(PairingProvenance)
+    ruleset = _obj(_obj(provenance_schema["properties"])["ruleset"])
+    assert ruleset["title"] == "RulesetRef"
+    assert ruleset["required"] == ["identifier", "version"]
