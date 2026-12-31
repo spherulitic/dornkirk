@@ -226,6 +226,7 @@ class DornkirkTuiApp(App[None]):
     #shell-pane { height: 1fr; }
     #shell-body { height: 1fr; }
     #sidebar { width: 44; height: 1fr; padding: 0 1; border-right: solid $primary; }
+    #sidebar .section-title { margin-top: 0; }
     #main-pane { width: 1fr; height: 1fr; padding: 0 1; }
     #data-table { height: 1fr; }
     .section-title { text-style: bold; margin-top: 1; }
@@ -235,17 +236,36 @@ class DornkirkTuiApp(App[None]):
     #view-subtitle { color: $text-muted; height: auto; }
     #view-empty { height: auto; padding: 1 0; }
     #standalone-panel, #provenance-line { height: auto; }
-    #status-area { height: auto; margin-top: 1; }
+    #status-area { height: auto; }
     #assistant-pane { height: auto; color: $text-muted; }
     #assistant-progress { height: auto; color: $warning; }
-    #assistant-input { height: 1; }
+    #assistant-dock {
+        height: 50%;
+        min-height: 12;
+        max-height: 24;
+        padding: 0 1;
+        border-top: solid $primary;
+    }
+    #assistant-header { height: 1; }
+    #conversation-title { width: 1fr; text-style: bold; height: 1; }
+    #artifact-button { width: 22; height: 1; min-width: 22; border: none; padding: 0; }
+    #assistant-columns { height: 1fr; }
     #conversation-scroll, #assistant-artifact-scroll {
-        height: 7;
+        width: 1fr;
+        height: 1fr;
         border: solid $primary;
         padding: 0 1;
+        margin-right: 1;
+    }
+    #assistant-artifact-scroll { margin-right: 0; }
+    #assistant-input {
+        width: 1fr;
+        height: 1;
+        border: none;
+        padding: 0 1;
+        background: $boost;
     }
     #conversation-log, #assistant-artifacts { height: auto; }
-    #artifact-button { width: 100%; margin-top: 1; }
     #open-pane, #create-pane { height: 1fr; padding: 1 2; }
     #open-form, #create-form { height: auto; }
     .button-row { height: auto; margin-top: 1; }
@@ -1337,29 +1357,11 @@ class ShellPane(Vertical):
     def compose(self) -> ComposeResult:
         yield Static(id="context-bar", markup=False)
         with Horizontal(id="shell-body"):
-            with Vertical(id="sidebar"):
+            with VerticalScroll(id="sidebar"):
                 yield Static("Divisions  ([ / ])", classes="section-title", markup=False)
                 yield Static(id="division-list", markup=False)
                 yield Static("Rounds  (p / n)", classes="section-title", markup=False)
                 yield Static(id="round-info", markup=False)
-                yield Button("Open artifacts (b)", id="artifact-button")
-                yield Static(
-                    "Conversation  (c focus, Enter send)",
-                    classes="section-title",
-                    markup=False,
-                )
-                yield Static(id="assistant-pane", markup=False)
-                with VerticalScroll(id="conversation-scroll"):
-                    yield Static(id="conversation-log", markup=False)
-                yield Input(
-                    disabled=True,
-                    placeholder="Assistant unavailable",
-                    id="assistant-input",
-                )
-                yield Static(id="assistant-progress", markup=False)
-                with VerticalScroll(id="assistant-artifact-scroll"):
-                    yield Static(id="assistant-artifacts", markup=False)
-                yield Static(id="status-area", markup=False)
             with Vertical(id="main-pane"):
                 yield Static(id="view-title", markup=False)
                 yield Static(id="view-subtitle", markup=False)
@@ -1367,6 +1369,27 @@ class ShellPane(Vertical):
                 yield Static(id="view-empty", markup=False)
                 yield Static(id="standalone-panel", markup=False)
                 yield Static(id="provenance-line", markup=False)
+        with Vertical(id="assistant-dock"):
+            with Horizontal(id="assistant-header"):
+                yield Static(
+                    "Conversation  (c focus, Enter send)",
+                    id="conversation-title",
+                    markup=False,
+                )
+                yield Button("Open artifacts (b)", id="artifact-button")
+            yield Static(id="assistant-pane", markup=False)
+            with Horizontal(id="assistant-columns"):
+                with VerticalScroll(id="conversation-scroll"):
+                    yield Static(id="conversation-log", markup=False)
+                with VerticalScroll(id="assistant-artifact-scroll"):
+                    yield Static(id="assistant-artifacts", markup=False)
+            yield Static(id="assistant-progress", markup=False)
+            yield Static(id="status-area", markup=False)
+            yield Input(
+                disabled=True,
+                placeholder="Assistant unavailable",
+                id="assistant-input",
+            )
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id != "artifact-button":
@@ -1512,7 +1535,9 @@ class ShellPane(Vertical):
             if self._conversation_busy
             else ""
         )
-        self.query_one("#assistant-progress", Static).update(progress)
+        progress_widget = self.query_one("#assistant-progress", Static)
+        progress_widget.update(progress)
+        progress_widget.display = bool(progress)
         self.query_one("#conversation-log", Static).update(
             _format_conversation_log(session.conversation_turns)
         )

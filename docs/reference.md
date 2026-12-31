@@ -313,9 +313,11 @@ focus to the shell view.
   the inputs and screen context and never partially write state/version/audit history.
   Non-`NONE` direct operations are not auto-approved: they surface a clear message and
   leave the proposal pending for the explicit review flow.
-- **Conversation pane (`c`, Enter):** the pane shows status, a scrollable transcript,
-  enabled/disabled input with busy/progress text, and a separate structured-results panel.
-  Pressing `c` focuses the input; Enter submits without blocking the UI event loop (the
+- **Conversation dock (`c`, Enter):** a full-width dock at the bottom of the shell shows
+  status, a scrollable transcript and a separate structured-results panel side by side,
+  progress/busy text, the global status line, and a full-width single-line input at the
+  bottom. The structured browser remains above it. Pressing `c` focuses the input; Enter
+  submits without blocking the UI event loop (the
   provider/tool turn runs in a worker thread while the event loop can still browse/update
   progress). Assistant prose and grounded structured outputs are displayed independently:
   full engine query-result JSON (official standings/tables/numbers), clarification

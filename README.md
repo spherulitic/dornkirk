@@ -213,9 +213,15 @@ pending view.
 
 ### Assistant conversation pane
 
-To use the conversation pane, configure a BYOK OpenAI-compatible provider (see below),
-press `c`, type a request, and press `Enter`. While it runs you can keep using the UI;
-progress is shown in the pane.
+The assistant occupies a full-width dock at the bottom of the screen, separate from the
+structured tournament browser above it. The conversation transcript and structured
+results sit side by side, with the single-line message input spanning the full width at
+the very bottom. If your terminal is small, maximize it or reduce the font size to give
+the transcript more room.
+
+To use it, configure a BYOK OpenAI-compatible provider (see below), press `c`, type a
+request, and press `Enter`. While it runs you can keep using the UI; progress is shown in
+the dock.
 
 - Assistant prose appears separately from the **structured results** panel containing
   official engine query output, standings/pairings numbers, clarifications, conflicts,
