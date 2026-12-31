@@ -73,6 +73,7 @@ Standings checks (:func:`check_standings_invariants`,
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -632,6 +633,35 @@ def _check_plan_and_provenance(
                             },
                         )
                     )
+                if policy.as_of_round is not None:
+                    try:
+                        snapshot = json.loads(provenance.input_snapshot)
+                    except (json.JSONDecodeError, ValueError):
+                        snapshot = None
+                    actual_as_of = (
+                        snapshot.get("as_of_round") if isinstance(snapshot, dict) else None
+                    )
+                    if actual_as_of != policy.as_of_round:
+                        violations.append(
+                            _violation(
+                                InvariantCode.PAIRING_PROVENANCE_MISMATCH,
+                                f"Round {round_.number} provenance as_of_round "
+                                f"{actual_as_of!r} does not match plan policy "
+                                f"{policy.as_of_round}.",
+                                division_key=division_key,
+                                round_number=round_.number,
+                                context={
+                                    "reason": "plan_as_of_round",
+                                    "actual_as_of_round": (
+                                        actual_as_of
+                                        if isinstance(actual_as_of, int)
+                                        and not isinstance(actual_as_of, bool)
+                                        else None
+                                    ),
+                                    "expected_as_of_round": policy.as_of_round,
+                                },
+                            )
+                        )
     return violations
 
 

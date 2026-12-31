@@ -206,7 +206,16 @@ def test_tool_schemas_expose_grouping_and_strategy_option_discriminators() -> No
     plan_branches = plan_strategy_schema["anyOf"]
     assert isinstance(plan_branches, list)
     plan_kinds = {_discriminator_const(branch, "kind") for branch in plan_branches}
-    assert plan_kinds == {"manual", "seeded_random", "round_robin", "future"}
+    assert plan_kinds == {
+        "manual",
+        "seeded_random",
+        "round_robin",
+        "king_of_the_hill",
+        "queen_of_the_hill",
+        "swiss",
+        "quartile",
+        "future",
+    }
 
 
 def test_reference_tool_schemas_define_selectors_and_scoping() -> None:

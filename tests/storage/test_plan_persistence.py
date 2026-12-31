@@ -1,3 +1,4 @@
+import json
 import shutil
 import sqlite3
 from dataclasses import replace
@@ -733,3 +734,113 @@ def test_v4_schema_rejects_newer_history(tmp_path: Path) -> None:
     with pytest.raises(UnsupportedSchemaError) as error:
         SqliteTournamentRepository.open(path)
     assert (error.value.found_version, error.value.supported_version) == (5, 4)
+
+
+def test_as_of_schedule_metadata_roundtrips_in_schema_v4_wrapper(tmp_path: Path) -> None:
+    from dornkirk.tournament_plan import parse_plan_toml
+
+    plan = parse_plan_toml(
+        """plan_version = 1
+
+[tournament]
+name = "As-Of Storage Cup"
+planned_rounds = 2
+ruleset = { identifier = "wespa", version = "0.1" }
+
+[[players]]
+key = "alice"
+name = "Alice"
+rating = 1800
+
+[[players]]
+key = "bob"
+name = "Bob"
+rating = 1700
+
+[grouping]
+mode = "explicit"
+
+[[grouping.divisions]]
+key = "open"
+name = "Open"
+players = ["alice", "bob"]
+
+[[schedule]]
+division = "open"
+rounds = "1"
+strategy = "swiss"
+options = { allowed_repeats = 1 }
+
+[[schedule]]
+division = "open"
+rounds = "2"
+strategy = "swiss"
+as_of_round = 1
+options = { allowed_repeats = 1 }
+"""
+    )
+    path = tmp_path / "as-of.db"
+    repository, service, prepared = _prepared_service(path, plan)
+    schedule = prepared.pairing_schedule[0]
+    assert [policy.as_of_round for policy in schedule.rounds] == [None, 1]
+    view = service.get_tournament_plan()
+    assert view.effective_plan is not None
+    exported = view.export_toml()
+    repository.close()
+
+    connection = sqlite3.connect(path)
+    try:
+        rows = connection.execute(
+            """
+            SELECT round_number, options_json FROM pairing_schedule
+            ORDER BY round_number
+            """
+        ).fetchall()
+        versions = connection.execute(
+            "SELECT version FROM schema_migrations ORDER BY version"
+        ).fetchall()
+    finally:
+        connection.close()
+    assert len(rows) == 2
+    assert rows[0][1] == '{"allowed_repeats":1}'
+    assert json.loads(rows[1][1]) == {
+        "$dornkirk_schedule_policy": {
+            "as_of_round": 1,
+            "options": {"allowed_repeats": 1},
+            "version": 1,
+        }
+    }
+    assert [row[0] for row in versions] == [1, 2, 3, 4]
+
+    copied = tmp_path / "as-of-copied.db"
+    shutil.copyfile(path, copied)
+    with SqliteTournamentRepository.open(copied) as reopened:
+        reopened_service = _service(reopened)
+        assert reopened_service.get_tournament() == prepared
+        reopened_view = reopened_service.get_tournament_plan()
+        assert reopened_view == view
+        assert reopened_view.export_toml() == exported
+
+    corrupt = tmp_path / "as-of-corrupt.db"
+    shutil.copyfile(path, corrupt)
+    connection = sqlite3.connect(corrupt)
+    try:
+        connection.execute(
+            """
+            UPDATE pairing_schedule
+            SET options_json = ?
+            WHERE round_number = 2
+            """,
+            (
+                '{"$dornkirk_schedule_policy":'
+                '{"version":2,"as_of_round":1,"options":{"allowed_repeats":1}}}',
+            ),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    with (
+        SqliteTournamentRepository.open(corrupt) as corrupted,
+        pytest.raises(InvalidTournamentFileError, match="invalid"),
+    ):
+        corrupted.get()

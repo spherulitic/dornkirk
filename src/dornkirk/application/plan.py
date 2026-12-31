@@ -35,11 +35,14 @@ from dornkirk.tournament_plan import (
     ExplicitDivisionConfig,
     ExplicitGroupingConfig,
     FutureStrategyOptions,
+    KingOfTheHillOptions,
     ManualBoard,
     ManualOptions,
     PlanOptionValue,
     PlanPlayer,
     PlanValidationError,
+    QuartileOptions,
+    QueenOfTheHillOptions,
     ResolvedPlan,
     RoundRange,
     RoundRobinOptions,
@@ -48,6 +51,7 @@ from dornkirk.tournament_plan import (
     ScheduleEntry,
     SeededRandomOptions,
     StrategyOptions,
+    SwissOptions,
     TournamentPlan,
     emit_plan_toml,
     resolve_plan,
@@ -157,6 +161,20 @@ def options_to_canonical_json(options: StrategyOptions) -> str:
         mapping = {} if options.seed is None else {"seed": options.seed}
     elif isinstance(options, RoundRobinOptions):
         mapping = {}
+    elif isinstance(options, (KingOfTheHillOptions, QueenOfTheHillOptions)):
+        mapping = {} if options.seed is None else {"seed": options.seed}
+    elif isinstance(options, SwissOptions):
+        swiss_mapping: dict[str, object] = {"allowed_repeats": options.allowed_repeats}
+        if options.seed is not None:
+            swiss_mapping["seed"] = options.seed
+        mapping = swiss_mapping
+    elif isinstance(options, QuartileOptions):
+        quartile_mapping: dict[str, object] = {}
+        if options.block_start_round is not None:
+            quartile_mapping["block_start_round"] = options.block_start_round
+        if options.seed is not None:
+            quartile_mapping["seed"] = options.seed
+        mapping = quartile_mapping
     else:
         mapping = _option_value_to_json(options.values)
     return json.dumps(
@@ -297,6 +315,80 @@ def options_from_canonical_json(
                 "round_robin does not accept options",
             )
         return RoundRobinOptions()
+    if strategy_identifier in {"king_of_the_hill", "queen_of_the_hill"}:
+        if strategy_version != "1":
+            raise TournamentPlanDerivationError(
+                path,
+                f"unsupported version '{strategy_version}' for strategy '{strategy_identifier}'",
+            )
+        unknown = set(data) - {"seed"}
+        if unknown:
+            raise TournamentPlanDerivationError(
+                path,
+                f"unknown {strategy_identifier} option fields: {', '.join(sorted(unknown))}",
+            )
+        seed_value = data.get("seed")
+        if seed_value is not None and (
+            isinstance(seed_value, bool) or not isinstance(seed_value, int)
+        ):
+            raise TournamentPlanDerivationError(path, "seed must be an integer or null")
+        if strategy_identifier == "king_of_the_hill":
+            return KingOfTheHillOptions(seed=seed_value)
+        return QueenOfTheHillOptions(seed=seed_value)
+    if strategy_identifier == "swiss":
+        if strategy_version != "1":
+            raise TournamentPlanDerivationError(
+                path,
+                f"unsupported version '{strategy_version}' for strategy 'swiss'",
+            )
+        unknown = set(data) - {"allowed_repeats", "seed"}
+        if unknown:
+            raise TournamentPlanDerivationError(
+                path,
+                f"unknown swiss option fields: {', '.join(sorted(unknown))}",
+            )
+        allowed_value = data.get("allowed_repeats", 0)
+        if (
+            isinstance(allowed_value, bool)
+            or not isinstance(allowed_value, int)
+            or allowed_value < 0
+        ):
+            raise TournamentPlanDerivationError(
+                path,
+                "allowed_repeats must be a non-negative integer",
+            )
+        seed_value = data.get("seed")
+        if seed_value is not None and (
+            isinstance(seed_value, bool) or not isinstance(seed_value, int)
+        ):
+            raise TournamentPlanDerivationError(path, "seed must be an integer or null")
+        return SwissOptions(allowed_repeats=allowed_value, seed=seed_value)
+    if strategy_identifier == "quartile":
+        if strategy_version != "1":
+            raise TournamentPlanDerivationError(
+                path,
+                f"unsupported version '{strategy_version}' for strategy 'quartile'",
+            )
+        unknown = set(data) - {"block_start_round", "seed"}
+        if unknown:
+            raise TournamentPlanDerivationError(
+                path,
+                f"unknown quartile option fields: {', '.join(sorted(unknown))}",
+            )
+        block_value = data.get("block_start_round")
+        if block_value is not None and (
+            isinstance(block_value, bool) or not isinstance(block_value, int) or block_value <= 0
+        ):
+            raise TournamentPlanDerivationError(
+                path,
+                "block_start_round must be a positive integer or null",
+            )
+        seed_value = data.get("seed")
+        if seed_value is not None and (
+            isinstance(seed_value, bool) or not isinstance(seed_value, int)
+        ):
+            raise TournamentPlanDerivationError(path, "seed must be an integer or null")
+        return QuartileOptions(block_start_round=block_value, seed=seed_value)
     try:
         return FutureStrategyOptions(cast("Mapping[str, PlanOptionValue]", data))
     except PlanValidationError as exc:
@@ -369,6 +461,7 @@ def prepare_tournament_from_plan(
                 strategy_identifier=policy.strategy.identifier,
                 strategy_version=policy.strategy.version,
                 options_json=options_to_canonical_json(policy.options),
+                as_of_round=policy.as_of_round,
             )
             for policy in division_schedule.rounds
         )
@@ -525,6 +618,7 @@ def derive_tournament_plan_view(tournament: Tournament) -> TournamentPlanView:
                                 policy.strategy_version,
                             ),
                             options=options,
+                            as_of_round=policy.as_of_round,
                         )
                     )
                 except PlanValidationError as exc:

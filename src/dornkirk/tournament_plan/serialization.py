@@ -24,11 +24,15 @@ Documented TOML shape and defaults:
   a named division key, optional ``rounds`` (an inclusive ``"1-7"`` range, a
   comma list, an array of integers/ranges, or ``"all"``; omitted means all
   planned rounds), required ``strategy``, optional ``strategy_version = "1"``,
-  and optional ``options``. ``manual`` options accept ordered ``boards`` arrays
-  of ``{ players = [p1, p2], first_player = p1 }`` plus ``byes``;
+  optional non-negative ``as_of_round``, and optional ``options``. ``manual``
+  options accept ordered ``boards`` arrays of
+  ``{ players = [p1, p2], first_player = p1 }`` plus ``byes``;
   ``seeded_random`` accepts optional integer ``seed``; ``round_robin`` accepts
-  no options; unknown future strategies preserve arbitrary TOML/JSON-compatible
-  option tables.
+  no options; ``king_of_the_hill``/``queen_of_the_hill`` accept optional
+  integer ``seed``; ``swiss`` accepts non-negative ``allowed_repeats`` and
+  optional ``seed``; ``quartile`` accepts optional positive
+  ``block_start_round`` and ``seed``; unknown future strategies preserve
+  arbitrary TOML/JSON-compatible option tables.
 - Unsupported known strategy versions and unknown fields are rejected.
 """
 
@@ -50,11 +54,14 @@ from dornkirk.tournament_plan.models import (
     ExplicitGroupingConfig,
     FutureStrategyOptions,
     GroupingConfig,
+    KingOfTheHillOptions,
     ManualBoard,
     ManualOptions,
     PlanOptionValue,
     PlanPlayer,
     PlayerDetails,
+    QuartileOptions,
+    QueenOfTheHillOptions,
     RatingGroupingConfig,
     RoundRange,
     RoundRobinOptions,
@@ -65,6 +72,7 @@ from dornkirk.tournament_plan.models import (
     SeededRandomOptions,
     StrategyOptions,
     StrategyRef,
+    SwissOptions,
     TournamentPlan,
 )
 from dornkirk.tournament_plan.schedule import resolve_plan
@@ -84,11 +92,24 @@ _PLAYER_FIELDS = frozenset({"key", "name", "wespa_id", "rating", "country"})
 _RATING_GROUPING_FIELDS = frozenset({"mode", "group_size", "merge_remainder", "name_prefix"})
 _EXPLICIT_GROUPING_FIELDS = frozenset({"mode", "divisions"})
 _EXPLICIT_DIVISION_FIELDS = frozenset({"key", "name", "players"})
-_SCHEDULE_FIELDS = frozenset({"division", "rounds", "strategy", "strategy_version", "options"})
+_SCHEDULE_FIELDS = frozenset(
+    {"division", "rounds", "strategy", "strategy_version", "options", "as_of_round"}
+)
 _MANUAL_OPTION_FIELDS = frozenset({"boards", "byes"})
 _MANUAL_BOARD_FIELDS = frozenset({"players", "first_player"})
 _SEEDED_RANDOM_OPTION_FIELDS = frozenset({"seed"})
-_KNOWN_STRATEGY_VERSIONS = {"manual": "1", "seeded_random": "1", "round_robin": "1"}
+_KING_QUEEN_OPTION_FIELDS = frozenset({"seed"})
+_SWISS_OPTION_FIELDS = frozenset({"allowed_repeats", "seed"})
+_QUARTILE_OPTION_FIELDS = frozenset({"block_start_round", "seed"})
+_KNOWN_STRATEGY_VERSIONS = {
+    "manual": "1",
+    "seeded_random": "1",
+    "round_robin": "1",
+    "king_of_the_hill": "1",
+    "queen_of_the_hill": "1",
+    "swiss": "1",
+    "quartile": "1",
+}
 
 _DIGITS_RE = re.compile(r"[0-9]+")
 _BARE_KEY_RE = re.compile(r"[A-Za-z0-9_-]+")
@@ -376,6 +397,13 @@ def _parse_manual_options(table_value: Mapping[object, object], path: str) -> Ma
     return ManualOptions(boards=tuple(boards), byes=byes)
 
 
+def _optional_option_seed(options_table: Mapping[object, object], path: str) -> int | None:
+    seed_value = options_table.get("seed")
+    if seed_value is None:
+        return None
+    return _integer(seed_value, f"{path}.seed", "seed")
+
+
 def _parse_schedule_entry(table_value: object, planned_rounds: int, path: str) -> ScheduleEntry:
     table = _table(table_value, path)
     _check_fields(table, _SCHEDULE_FIELDS, path)
@@ -398,6 +426,17 @@ def _parse_schedule_entry(table_value: object, planned_rounds: int, path: str) -
     else:
         rounds = RoundSelector.every_round()
 
+    as_of_value = table.get("as_of_round")
+    as_of_round: int | None
+    if as_of_value is None:
+        as_of_round = None
+    else:
+        as_of_round = _integer(as_of_value, f"{path}.as_of_round", "as_of_round")
+        if as_of_round < 0:
+            raise PlanValidationError(
+                f"{path}.as_of_round", "as_of_round must be a non-negative integer"
+            )
+
     strategy_identifier = _string(
         _required(table, "strategy", path), f"{path}.strategy", "strategy identifier"
     )
@@ -409,6 +448,7 @@ def _parse_schedule_entry(table_value: object, planned_rounds: int, path: str) -
 
     raw_options_value = table.get("options", {})
     options_table = _table(raw_options_value, f"{path}.options")
+    options_path = f"{path}.options"
     expected_version = _KNOWN_STRATEGY_VERSIONS.get(strategy_identifier)
     options: StrategyOptions
     if expected_version is not None:
@@ -419,30 +459,63 @@ def _parse_schedule_entry(table_value: object, planned_rounds: int, path: str) -
                 f"'{strategy_identifier}'; supported: {expected_version}",
             )
         if strategy_identifier == "manual":
-            options = _parse_manual_options(options_table, f"{path}.options")
+            options = _parse_manual_options(options_table, options_path)
         elif strategy_identifier == "seeded_random":
-            _check_fields(options_table, _SEEDED_RANDOM_OPTION_FIELDS, f"{path}.options")
-            seed_value = options_table.get("seed")
-            seed: int | None
-            if seed_value is None:
-                seed = None
+            _check_fields(options_table, _SEEDED_RANDOM_OPTION_FIELDS, options_path)
+            options = SeededRandomOptions(seed=_optional_option_seed(options_table, options_path))
+        elif strategy_identifier in {"king_of_the_hill", "queen_of_the_hill"}:
+            _check_fields(options_table, _KING_QUEEN_OPTION_FIELDS, options_path)
+            seed = _optional_option_seed(options_table, options_path)
+            if strategy_identifier == "king_of_the_hill":
+                options = KingOfTheHillOptions(seed=seed)
             else:
-                seed = _integer(seed_value, f"{path}.options.seed", "seed")
-            options = SeededRandomOptions(seed=seed)
+                options = QueenOfTheHillOptions(seed=seed)
+        elif strategy_identifier == "swiss":
+            _check_fields(options_table, _SWISS_OPTION_FIELDS, options_path)
+            allowed_value = options_table.get("allowed_repeats", 0)
+            allowed_repeats = _integer(
+                allowed_value, f"{options_path}.allowed_repeats", "allowed_repeats"
+            )
+            if allowed_repeats < 0:
+                raise PlanValidationError(
+                    f"{options_path}.allowed_repeats",
+                    "allowed_repeats must be a non-negative integer",
+                )
+            options = SwissOptions(
+                allowed_repeats=allowed_repeats,
+                seed=_optional_option_seed(options_table, options_path),
+            )
+        elif strategy_identifier == "quartile":
+            _check_fields(options_table, _QUARTILE_OPTION_FIELDS, options_path)
+            block_value = options_table.get("block_start_round")
+            block_start_round: int | None
+            if block_value is None:
+                block_start_round = None
+            else:
+                block_start_round = _positive_integer(
+                    block_value,
+                    f"{options_path}.block_start_round",
+                    "block_start_round",
+                )
+            options = QuartileOptions(
+                block_start_round=block_start_round,
+                seed=_optional_option_seed(options_table, options_path),
+            )
         else:
-            _check_fields(options_table, frozenset(), f"{path}.options")
+            _check_fields(options_table, frozenset(), options_path)
             options = RoundRobinOptions()
     else:
         try:
             options = FutureStrategyOptions(cast("Mapping[str, PlanOptionValue]", options_table))
         except PlanValidationError as exc:
-            raise PlanValidationError(f"{path}.options", exc.message) from None
+            raise PlanValidationError(options_path, exc.message) from None
 
     return ScheduleEntry(
         division_key=division_key,
         rounds=rounds,
         strategy=strategy,
         options=options,
+        as_of_round=as_of_round,
     )
 
 
@@ -636,6 +709,20 @@ def _options_to_mapping(options: StrategyOptions) -> dict[str, object]:
         return {} if options.seed is None else {"seed": options.seed}
     if isinstance(options, RoundRobinOptions):
         return {}
+    if isinstance(options, (KingOfTheHillOptions, QueenOfTheHillOptions)):
+        return {} if options.seed is None else {"seed": options.seed}
+    if isinstance(options, SwissOptions):
+        mapping: dict[str, object] = {"allowed_repeats": options.allowed_repeats}
+        if options.seed is not None:
+            mapping["seed"] = options.seed
+        return mapping
+    if isinstance(options, QuartileOptions):
+        quartile_mapping: dict[str, object] = {}
+        if options.block_start_round is not None:
+            quartile_mapping["block_start_round"] = options.block_start_round
+        if options.seed is not None:
+            quartile_mapping["seed"] = options.seed
+        return quartile_mapping
     return _plan_option_to_json(options.values)  # type: ignore[return-value]
 
 
@@ -696,6 +783,8 @@ def plan_to_mapping(plan: TournamentPlan) -> dict[str, object]:
             "strategy": item.strategy.identifier,
             "strategy_version": item.strategy.version,
         }
+        if item.as_of_round is not None:
+            schedule_entry["as_of_round"] = item.as_of_round
         options = _options_to_mapping(item.options)
         if options:
             schedule_entry["options"] = options
@@ -808,6 +897,28 @@ def _emit_options(lines: list[str], options: StrategyOptions) -> None:
         return
     if isinstance(options, RoundRobinOptions):
         return
+    if isinstance(options, (KingOfTheHillOptions, QueenOfTheHillOptions)):
+        if options.seed is not None:
+            lines.append("")
+            lines.append("[schedule.options]")
+            lines.append(f"seed = {options.seed}")
+        return
+    if isinstance(options, SwissOptions):
+        lines.append("")
+        lines.append("[schedule.options]")
+        lines.append(f"allowed_repeats = {options.allowed_repeats}")
+        if options.seed is not None:
+            lines.append(f"seed = {options.seed}")
+        return
+    if isinstance(options, QuartileOptions):
+        if options.block_start_round is not None or options.seed is not None:
+            lines.append("")
+            lines.append("[schedule.options]")
+            if options.block_start_round is not None:
+                lines.append(f"block_start_round = {options.block_start_round}")
+            if options.seed is not None:
+                lines.append(f"seed = {options.seed}")
+        return
     if options.values:
         _emit_future_option_table(lines, ("schedule", "options"), options.values)
 
@@ -860,6 +971,8 @@ def emit_plan_toml(plan: TournamentPlan) -> str:
         lines.append(f"rounds = {_toml_string(_format_round_selector(entry.rounds))}")
         lines.append(f"strategy = {_toml_string(entry.strategy.identifier)}")
         lines.append(f"strategy_version = {_toml_string(entry.strategy.version)}")
+        if entry.as_of_round is not None:
+            lines.append(f"as_of_round = {entry.as_of_round}")
         _emit_options(lines, entry.options)
 
     return "\n".join(lines) + "\n"

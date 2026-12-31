@@ -45,6 +45,8 @@ from dornkirk.domain import (
     Tournament,
     TournamentId,
     TournamentStatus,
+    decode_schedule_policy_options,
+    encode_schedule_policy_options,
 )
 from dornkirk.storage.errors import (
     InvalidTournamentFileError,
@@ -468,7 +470,10 @@ class SqliteTournamentRepository:
                     round_number,
                     policy.strategy_identifier,
                     policy.strategy_version,
-                    policy.options_json,
+                    encode_schedule_policy_options(
+                        policy.options_json,
+                        policy.as_of_round,
+                    ),
                 ),
             )
 
@@ -1160,6 +1165,10 @@ class SqliteTournamentRepository:
                 division_key = str(schedule_row[0])
                 if division_key not in division_ids:
                     raise ValueError(f"pairing schedule references unknown division {division_key}")
+                options_json, as_of_round = decode_schedule_policy_options(
+                    str(schedule_row[4]),
+                    "pairing schedule options_json",
+                )
                 policies_by_division.setdefault(division_key, []).append(
                     RoundPairingPolicy(
                         round_number=_require_integer(
@@ -1168,7 +1177,8 @@ class SqliteTournamentRepository:
                         ),
                         strategy_identifier=str(schedule_row[2]),
                         strategy_version=str(schedule_row[3]),
-                        options_json=str(schedule_row[4]),
+                        options_json=options_json,
+                        as_of_round=as_of_round,
                     )
                 )
             pairing_schedule = tuple(
