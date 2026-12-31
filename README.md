@@ -106,6 +106,14 @@ and a single SQLite tournament file, a client can:
   proposal/clarification accuracy, tool-error counts, and unintended-mutation count/rate
   (verified against tournament version/audit/clock state after assistant turns; must stay
   zero because the model cannot confirm);
+- launch the optional Textual TUI shell (`dornkirk[tui]`, `python -m dornkirk.tui`) to
+  open an existing tournament `.db`, create a basic tournament through public application
+  APIs, and browse keyboard-first Roster, Pairings, Results, and Standings views by
+  division and round with direct engine values, explicit refresh/help/quit, empty/draft/
+  zero-round/multi-division handling, a disconnected assistant placeholder, and an
+  optional `--artifacts` path hint. Textual is installed only through the optional `tui`
+  extra (and dev dependency group), never imported by engine/application/simulation/
+  assistant/cli modules, and widgets/panes never access SQLite or assistant SDKs;
 - close, copy, and reopen the SQLite tournament file without losing tournament state,
   pairing provenance, standings inputs, or audit history;
 - run the E4 deterministic simulation lab over any valid plan/scenario: `SimulationRunner`
@@ -126,11 +134,14 @@ Remaining limitations:
   manual, seeded-random, and round-robin strategies, and rounds must be created explicitly
   before pairing; Dornkirk never re-pairs automatically after withdrawals, corrections,
   repairs, or other event-day changes.
-- Reports/print-quality output and interchange (E9) and the Textual TUI (E8) are not
-  implemented. E7.1-E7.4 are implemented: sequential groups, registry-derived tools with
-  bounded results/JSON decoding, the grounded `AssistantSession` turn loop with scripted
-  or provider-supplied models, and the stdlib BYOK OpenAI-compatible/DeepSeek adapter plus
-  offline/live evaluation harness. Confirmation/execution remains external via the shared
+- Reports/print-quality output and interchange (E9) are not implemented. The optional
+  Textual TUI shell (E8.1) implements structured browsing/open/create only; E8.2 (fast
+  score entry and proposal/group confirmation) and E8.3 (conversation pane integration,
+  artifact/browser opening, final acceptance) remain future work. E7.1-E7.4 are
+  implemented: sequential groups, registry-derived tools with bounded results/JSON
+  decoding, the grounded `AssistantSession` turn loop with scripted or provider-supplied
+  models, and the stdlib BYOK OpenAI-compatible/DeepSeek adapter plus offline/live
+  evaluation harness. Confirmation/execution remains external via the shared
   `ProposalClient`; the assistant never confirms or executes its own work.
 - Assistant hosted-provider support is non-streaming only and does not claim offline/local
   model quality or availability; no retrieval over manuals/documents, multi-user/server
@@ -171,13 +182,18 @@ Requirements:
 Set up the environment and run the checks:
 
 ```sh
-uv sync --locked
+uv sync --locked          # dev/test group includes Textual for TUI interaction tests
+# or for only the optional TUI runtime extra in an application environment:
+uv sync --extra tui
 uv run ruff format --check .
 uv run ruff check .
 uv run mypy .
 uv run pytest
 uv build
 ```
+
+Textual is an optional extra (`dornkirk[tui]`) and is also included in the `dev`
+dependency group for tests/CI; mandatory runtime dependencies remain empty.
 
 To apply formatting and safe lint fixes:
 
@@ -206,6 +222,64 @@ uv run python -m dornkirk.cli run examples/lab_plan.toml examples/lab_scenario.t
 uv run python -m dornkirk.cli batch examples/lab_plan.toml examples/lab_scenario.toml \
   --seeds 1-3 --output /tmp/dornkirk-e4/batch
 ```
+
+### Textual TUI shell (E8.1)
+
+Textual is an optional dependency (`dornkirk[tui]`); core engine/application/storage/
+simulation/assistant/CLI code and tests work without it. Install the extra and launch the
+keyboard-first shell against an existing tournament database (including a simulation
+runner output `tournament.db`) or start the create-new flow:
+
+```sh
+uv sync --extra tui
+# Open an existing tournament file (or open the launcher with no path):
+uv run --extra tui python -m dornkirk.tui /tmp/dornkirk-e4/run/tournament.db
+# Start on the create screen (optional path prefills the target):
+uv run --extra tui python -m dornkirk.tui --new /tmp/new-tournament.db
+# Optional artifact path hint shown in the shell (browser opening belongs to E8.3):
+uv run --extra tui python -m dornkirk.tui /tmp/dornkirk-e4/run/tournament.db \
+  --artifacts /tmp/dornkirk-e4/run
+```
+
+The shell header shows the tournament name/status/state version/ruleset, file path,
+current division, planned rounds, and current round status. Views and keys:
+
+| Key | Action |
+|---|---|
+| `1` / `2` / `3` / `4` | Roster / Pairings / Results / Standings |
+| `[` / `]` | Previous / next division |
+| `p` / `n` | Previous / next round |
+| `r` | Refresh from the current service snapshot (reports updated/no changes) |
+| `?` or `h` | Help overlay (`Escape` or `?` closes) |
+| `o` | Close the open tournament and return to open/create |
+| `q` | Quit (repository closes cleanly) |
+
+- **Open existing:** the launcher accepts a tournament `.db` path; missing, directory,
+  invalid/non-Dornkirk, empty, or newer-schema files show a clear error and never modify
+  the file. A valid simulation artifact directory needs no `run.json`/`report.html`:
+  opening its `tournament.db` works directly. The optional `--artifacts PATH` hint is
+  displayed only when passed.
+- **Create new:** Ctrl+S submits the create form (or use the button); Escape goes back.
+  Fields cover database path, tournament name, ruleset identifier/version (default
+  `wespa`/`0.1`), planned rounds, default bye/forfeit spreads, division name, and optional
+  player lines formatted `Name | rating | country | wespa_id` (only `Name` is required).
+  Creation goes through public `TournamentService` APIs with human attribution, refuses
+  existing paths/symlinks and missing parents, and removes a newly created file (and
+  sidecars) if a later setup operation fails.
+- **Views:** Roster, Pairings (boards/player numbers/names/first-player orientation,
+  outcomes/status, standalone byes/forfeits, and pairing provenance strategy/version/seed
+  when present), Results (all rounds with status/progress/outcomes), and Standings (rules
+  query rows: rank/player/points/W/D/L/byes/forfeits/games/spread) render structured
+  engine/application data directly with no recomputation. Draft, empty, multiple-division,
+  zero-round, no-division, and unsupported-standings-profile states show explicit messages.
+  Browsing and navigation are read-only (no state version or audit change); `r` refreshes
+  after external/service changes. Selection/focus is preserved across refresh when
+  possible.
+- **Assistant placeholder:** E8.1 includes a disconnected conversation stub and an
+  injectable `AssistantGateway` (`DisconnectedAssistant` by default) so structured views
+  work with no provider/SDK. `TournamentSession` is the UI-agnostic controller boundary
+  used by Textual panes; widgets never import/use SQLite directly or call assistant SDKs.
+  E8.2 adds score entry/proposal confirmation and E8.3 connects conversation/artifacts.
 
 Run the deterministic assistant evaluation corpus (offline, scripted providers, no API key
 or network) and print the structured JSON summary:
