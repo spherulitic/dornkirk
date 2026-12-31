@@ -1017,6 +1017,72 @@ def test_app_generate_next_round_group_and_score_after(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
+def test_app_pending_group_accepts_swiss_options_and_as_of_round(tmp_path: Path) -> None:
+    path = tmp_path / "conversation-swiss.db"
+    create_conversation_fixture(path)
+    tournament = _read_tournament(path)
+    division = _division(tournament)
+    turns = [
+        _tool_turn(
+            _call(
+                "create-round",
+                "propose_create_round",
+                {"division_id": str(division.id), "round_number": 2},
+            ),
+            _call(
+                "pair-round",
+                "propose_pair_round",
+                {
+                    "division_id": str(division.id),
+                    "round_number": 2,
+                    "strategy": {"identifier": "swiss", "version": "1"},
+                    "options": {"kind": "swiss", "allowed_repeats": 1},
+                    "seed": 11,
+                    "as_of_round": 1,
+                },
+            ),
+        ),
+        _final("Prepared create/pair round 2 with Swiss options as one pending group."),
+    ]
+
+    async def scenario() -> None:
+        provider = _SequenceProvider(turns)
+        session = TournamentSession(assistant=AssistantSessionGateway(provider=provider))
+        app = DornkirkTuiApp(session=session, startup_path=path)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            shell = _shell(app)
+            version_before = session.tournament.state_version
+            await _send_message(pilot, app, shell, "Generate round 2 with Swiss using round 1.")
+            reviews = session.pending_reviews()
+            assert len(reviews) == 1
+            assert reviews[0].operations == ("create_round", "pair_round")
+            requests_before_confirm = len(provider.requests)
+            await _press(pilot, "escape")
+            await _press(pilot, "v")
+            preview = _text(app, "#pending-preview")
+            assert "create_round" in preview
+            assert "pair_round" in preview
+            await _press(pilot, "c")
+            result = _text(app, "#pending-result")
+            assert "2 executed" in result
+            assert len(provider.requests) == requests_before_confirm
+            await _press(pilot, "escape")
+            assert session.tournament.state_version == version_before + 2
+            round_two = session.tournament.divisions[0].rounds[-1]
+            assert round_two.number == 2
+            assert round_two.pairing_provenance is not None
+            assert round_two.pairing_provenance.strategy_identifier == "swiss"
+            payload = json.loads(round_two.pairing_provenance.input_snapshot)
+            assert payload["as_of_round"] == 1
+            assert payload["options"] == {"kind": "swiss", "allowed_repeats": 1}
+            details = session.service.audit_history()[-1].details_dict()
+            assert details["as_of_round"] == 1
+            assert json.loads(cast(str, details["trace"]))
+
+    asyncio.run(scenario())
+
+
 def test_app_artifact_action_directory_file_missing_and_failure(
     tmp_path: Path,
 ) -> None:

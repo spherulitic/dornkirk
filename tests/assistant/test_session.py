@@ -1396,3 +1396,59 @@ def test_system_instructions_cover_grounding_safety_and_pending_behavior() -> No
     assert "sequential" in text or "group" in text
     assert "confirm" in text and "execute" in text
     assert "external" in text
+
+
+def test_session_pending_proposal_accepts_swiss_options_and_as_of_round() -> None:
+    service, _repository, _clock, _ = populated_service()
+    division_id, _players = _started_round(service)
+    service.create_round(division_id, round_number=2, context=HUMAN)
+    client = _client(service)
+    snapshot = service.get_tournament()
+    provider = FakeProvider(
+        [
+            _tool_turn(
+                _call(
+                    "pair-swiss",
+                    "propose_pair_round",
+                    {
+                        "division_id": str(division_id),
+                        "round_number": 2,
+                        "strategy": {"identifier": "swiss", "version": "1"},
+                        "options": {"kind": "swiss", "allowed_repeats": 1},
+                        "seed": 9,
+                        "as_of_round": 1,
+                    },
+                )
+            ),
+            _final("Swiss pairing proposal is pending external confirmation."),
+        ]
+    )
+    session = _session(service, client, provider)
+
+    result = session.send_message("Pair round 2 with Swiss using the round 1 snapshot.")
+
+    assert result.ok
+    assert result.errors == ()
+    assert result.confirmed is False and result.executed is False
+    assert len(result.pending_proposals) == 1
+    pending = result.pending_proposals[0]
+    assert pending.operation == "pair_round"
+    preview = cast("dict[str, Any]", pending.to_json()["preview"])
+    arguments = cast("dict[str, Any]", preview["arguments"])
+    assert arguments["as_of_round"] == 1
+    assert arguments["seed"] == 9
+    assert arguments["options"] == {"allowed_repeats": 1}
+    assert service.get_tournament() == snapshot
+
+    executed = client.execute(pending.proposal_id)
+    assert executed.state_version == snapshot.state_version + 1
+    updated = service.get_tournament()
+    round_two = updated.divisions[0].rounds[1]
+    assert round_two.pairing_provenance is not None
+    assert round_two.pairing_provenance.strategy_identifier == "swiss"
+    snapshot_payload = json.loads(round_two.pairing_provenance.input_snapshot)
+    assert snapshot_payload["as_of_round"] == 1
+    assert snapshot_payload["options"] == {"kind": "swiss", "allowed_repeats": 1}
+    latest_details = service.audit_history()[-1].details_dict()
+    assert latest_details["as_of_round"] == 1
+    assert json.loads(cast(str, latest_details["trace"]))

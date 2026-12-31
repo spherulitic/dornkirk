@@ -601,8 +601,11 @@ class _Decoder:
             and isinstance(sibling, Mapping)
             and original_kind_tags
         ):
-            context_tag = self._strategy_context_tag(sibling.get("strategy"))
-            if context_tag is not None and context_tag in original_kind_tags:
+            context_tag = self._strategy_context_tag(
+                sibling.get("strategy"),
+                available_tags=original_kind_tags,
+            )
+            if context_tag is not None:
                 matching_strategy = [
                     branch for branch in branches if self._kind_tag(branch) == context_tag
                 ]
@@ -666,7 +669,11 @@ class _Decoder:
         return None
 
     @staticmethod
-    def _strategy_context_tag(strategy: object) -> str | None:
+    def _strategy_context_tag(
+        strategy: object,
+        *,
+        available_tags: set[str],
+    ) -> str | None:
         identifier: object = None
         if isinstance(strategy, Mapping):
             identifier = cast("Mapping[str, object]", strategy).get("identifier")
@@ -674,9 +681,11 @@ class _Decoder:
             identifier = getattr(strategy, "identifier", None)
         if not isinstance(identifier, str):
             return None
-        if identifier in {"manual", "seeded_random", "round_robin"}:
+        if identifier in available_tags:
             return identifier
-        return "future"
+        if "future" in available_tags:
+            return "future"
+        return None
 
     def _branch_priority(self, branch: object, value: object) -> int:
         origin = typing.get_origin(branch)

@@ -47,18 +47,26 @@ from dornkirk.application.execution import (
 )
 from dornkirk.application.memory import InMemoryTournamentRepository
 from dornkirk.application.pairing import (
+    KING_OF_THE_HILL_STRATEGY,
     MANUAL_STRATEGY,
+    QUARTILE_STRATEGY,
+    QUEEN_OF_THE_HILL_STRATEGY,
     ROUND_ROBIN_STRATEGY,
     SEEDED_RANDOM_STRATEGY,
+    SWISS_STRATEGY,
     Diagnostic,
     DiagnosticCode,
     DiagnosticValue,
+    KingOfTheHillOptions,
     ManualBoard,
     ManualOptions,
     PairingOptions,
+    QuartileOptions,
+    QueenOfTheHillOptions,
     RoundRobinOptions,
     SeededRandomOptions,
     StrategyRef,
+    SwissOptions,
 )
 from dornkirk.application.plan import (
     EffectivePlanDivision,
@@ -177,10 +185,14 @@ from dornkirk.application.schemas import (
 from dornkirk.application.service import TournamentService
 
 __all__ = [
+    "KING_OF_THE_HILL_STRATEGY",
     "MANUAL_STRATEGY",
     "OPERATION_REGISTRY",
+    "QUARTILE_STRATEGY",
+    "QUEEN_OF_THE_HILL_STRATEGY",
     "ROUND_ROBIN_STRATEGY",
     "SEEDED_RANDOM_STRATEGY",
+    "SWISS_STRATEGY",
     "Actor",
     "AddDivisionInput",
     "AddDraftBoardInput",
@@ -231,6 +243,7 @@ __all__ = [
     "InvalidOperationInputError",
     "JsonObject",
     "JsonValue",
+    "KingOfTheHillOptions",
     "ManualBoard",
     "ManualOptions",
     "MissingScheduleEntry",
@@ -266,6 +279,8 @@ __all__ = [
     "ProposalGroupPreview",
     "ProposalIdFactory",
     "ProposalPreview",
+    "QuartileOptions",
+    "QueenOfTheHillOptions",
     "QueryResult",
     "ReconfigureTournamentInput",
     "RecordGameResultInput",
@@ -298,6 +313,7 @@ __all__ = [
     "StartRoundInput",
     "StartTournamentInput",
     "StrategyRef",
+    "SwissOptions",
     "SystemClock",
     "TournamentAlreadyExistsError",
     "TournamentNotFoundError",
