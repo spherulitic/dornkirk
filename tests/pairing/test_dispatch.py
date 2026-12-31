@@ -62,7 +62,9 @@ def test_all_builtin_strategies_work_through_one_dispatch_call_site() -> None:
         outcome = pair(request)
         assert isinstance(outcome, PairingResult)
     assert tuple(item.identifier for item in registered_strategies()) == (
+        "king_of_the_hill",
         "manual",
+        "queen_of_the_hill",
         "round_robin",
         "seeded_random",
     )
@@ -80,7 +82,9 @@ def test_unknown_strategy_identifier_has_actionable_diagnostic() -> None:
     assert diagnostic.context["strategy"] == "nonexistent"
     assert diagnostic.context["version"] == "1"
     assert diagnostic.context["supported_strategies"] == (
+        "king_of_the_hill",
         "manual",
+        "queen_of_the_hill",
         "round_robin",
         "seeded_random",
     )

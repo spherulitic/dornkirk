@@ -6,7 +6,10 @@ be represented as data and rejected by the shared validator with structured
 diagnostics instead of exceptions.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from enum import StrEnum
+from types import MappingProxyType
 from typing import ClassVar, Literal
 
 from dornkirk.pairing.diagnostics import Diagnostic
@@ -42,6 +45,11 @@ class PlayerHistory:
     represents exact tournament points in half-point units (for example ``4``
     means 2.0 points). ``first_player_count`` and ``second_player_count`` count
     previous board orientations without implying a preference policy.
+
+    ``previous_opponents`` is a multiset: it contains one entry per prior
+    meeting, so meeting the same opponent twice is represented by two entries.
+    ``last_round_opponent`` optionally records the opponent from the
+    immediately preceding round.
     """
 
     rank: int = 0
@@ -56,6 +64,7 @@ class PlayerHistory:
     previous_opponents: tuple[PlayerId, ...] = ()
     first_player_count: int = 0
     second_player_count: int = 0
+    last_round_opponent: PlayerId | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,7 +112,36 @@ class RoundRobinOptions:
     kind: ClassVar[Literal["round_robin"]] = "round_robin"
 
 
-type PairingOptions = ManualOptions | SeededRandomOptions | RoundRobinOptions
+@dataclass(frozen=True, slots=True)
+class KingOfTheHillOptions:
+    """Typed options for ranked adjacent King-of-the-Hill pairing.
+
+    The strategy assigns a bye first when needed, then pairs the remaining
+    ranked players adjacently (1v2, 3v4, ...). Repeat history is ignored.
+    """
+
+    kind: ClassVar[Literal["king_of_the_hill"]] = "king_of_the_hill"
+
+
+@dataclass(frozen=True, slots=True)
+class QueenOfTheHillOptions:
+    """Typed options for ranked Queen-of-the-Hill block pairing.
+
+    The strategy assigns a bye first when needed, then pairs ranked players in
+    blocks of four as 1v3 and 2v4 (5v7, 6v8, ...), pairing an even tail of two
+    players together. Repeat history is ignored.
+    """
+
+    kind: ClassVar[Literal["queen_of_the_hill"]] = "queen_of_the_hill"
+
+
+type PairingOptions = (
+    ManualOptions
+    | SeededRandomOptions
+    | RoundRobinOptions
+    | KingOfTheHillOptions
+    | QueenOfTheHillOptions
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,7 +152,10 @@ class PairingRequest:
     result can explicitly report who was not paired. Input ordering is not
     semantically significant for canonical serialization or strategy behavior;
     strategies canonicalize their own working order. ``seed`` is optional in the
-    shared contract and required by the seeded random strategy.
+    shared contract and required by the seeded random and ranking-based
+    strategies. ``as_of_round`` optionally identifies the standings snapshot
+    round the request represents; ranking-based strategies require a valid
+    explicit snapshot value (``0`` means pre-tournament seeding).
     """
 
     ruleset: RulesetRef
@@ -124,6 +165,7 @@ class PairingRequest:
     strategy: StrategyRef
     options: PairingOptions
     seed: int | None = None
+    as_of_round: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +182,49 @@ class ResultBoard:
     first_player_id: PlayerId
 
 
+type TraceValue = str | int | bool | tuple[str, ...] | None
+
+
+def _empty_trace_context() -> Mapping[str, TraceValue]:
+    return MappingProxyType({})
+
+
+class TraceEventKind(StrEnum):
+    """Stable machine-readable kinds for pairing trace events."""
+
+    RANKING_TIE = "ranking_tie"
+    BYE_ASSIGNED = "bye_assigned"
+    BOARD_PAIRED = "board_paired"
+    ORIENTATION_SELECTED = "orientation_selected"
+
+
+@dataclass(frozen=True, slots=True)
+class TraceEvent:
+    """One immutable structured explanation of a significant pairing decision.
+
+    ``kind`` is a stable machine-readable ``TraceEventKind``; ``context`` carries
+    structured values such as player IDs, board numbers, ranks, and decision
+    reasons so callers can explain a draw without parsing prose.
+    """
+
+    kind: TraceEventKind
+    message: str = ""
+    context: Mapping[str, TraceValue] = field(default_factory=_empty_trace_context)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "context", MappingProxyType(dict(self.context)))
+
+
+def trace_event(
+    kind: TraceEventKind,
+    message: str,
+    **context: TraceValue,
+) -> TraceEvent:
+    """Build a trace event with structured context in a compact way."""
+
+    return TraceEvent(kind=kind, message=message, context=context)
+
+
 @dataclass(frozen=True, slots=True)
 class PairingResult:
     """A complete proposed draw.
@@ -147,13 +232,15 @@ class PairingResult:
     ``unpaired_players`` explicitly lists request players not placed on a board
     or bye. For a valid complete result this is exactly the set of ineligible
     request players. ``diagnostics`` may carry non-fatal informational notes;
-    failures use ``PairingFailure`` instead.
+    ``trace`` carries immutable structured decision events. Failures use
+    ``PairingFailure`` diagnostics instead.
     """
 
     boards: tuple[ResultBoard, ...] = ()
     byes: tuple[PlayerId, ...] = ()
     unpaired_players: tuple[PlayerId, ...] = ()
     diagnostics: tuple[Diagnostic, ...] = ()
+    trace: tuple[TraceEvent, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

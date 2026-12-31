@@ -233,6 +233,7 @@ def test_request_projection_uses_standings_started_history_and_excludes_drafts()
         "previous_opponents": [str(p2)],
         "first_player_count": 1,
         "second_player_count": 0,
+        "last_round_opponent": None,
     }
     assert history[2] == {
         "rank": 4,
@@ -247,6 +248,7 @@ def test_request_projection_uses_standings_started_history_and_excludes_drafts()
         "previous_opponents": [str(p1)],
         "first_player_count": 0,
         "second_player_count": 1,
+        "last_round_opponent": None,
     }
     assert history[3]["rank"] == 3
     assert history[3]["points_half_units"] == 2
@@ -597,7 +599,9 @@ def test_manual_failures_raise_typed_diagnostics_and_preserve_state(
         )
     assert unsupported_strategy.value.diagnostics[0].code is DiagnosticCode.UNSUPPORTED_STRATEGY
     assert unsupported_strategy.value.diagnostics[0].context["supported_strategies"] == (
+        "king_of_the_hill",
         "manual",
+        "queen_of_the_hill",
         "round_robin",
         "seeded_random",
     )
