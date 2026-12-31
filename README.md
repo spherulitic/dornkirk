@@ -61,6 +61,12 @@ and a single SQLite tournament file, a client can:
   reads, and at-most-once session idempotency (repeated confirmation returns the original
   result/version with `already_executed=True`), while proposal-executed audit entries
   record bound actor/source and structured `proposal_id` details;
+- group independent operations into sequential proposal groups through `ProposalClient`:
+  each candidate is planned against the projected target of prior accepted items,
+  rejected/invalid/conflicting candidates become structured per-item failures without
+  blocking valid items, and execution commits each accepted item atomically in order with
+  its own version increment, audit entry, and `group_id`/item metadata (partial independent
+  semantics, no group rollback or silent replanning);
 - close, copy, and reopen the SQLite tournament file without losing tournament state,
   pairing provenance, standings inputs, or audit history;
 - run the E4 deterministic simulation lab over any valid plan/scenario: `SimulationRunner`
@@ -82,9 +88,10 @@ Remaining limitations:
   before pairing; Dornkirk never re-pairs automatically after withdrawals, corrections,
   repairs, or other event-day changes.
 - Reports/print-quality output and interchange (E9), the Textual TUI (E8), and the
-  LLM/assistant provider and tool loop (E7) are not implemented. The auto-confirm
-  confirmation handler is the shared mechanism used by the implemented E4 simulation
-  runner and future automated/assistant clients.
+  LLM/assistant provider and tool loop (E7.2-E7.4) are not implemented. Sequential proposal
+  groups (E7.1) are available on `ProposalClient`; the auto-confirm confirmation handler
+  is the shared mechanism used by the E4 simulation runner and future automated/assistant
+  clients.
 - The E4 simulation lab is test-only: `prepare` is the real-life setup step and its plan
   provenance/schedule live in the real tournament database, while simulation scenarios
   (master seed, dummy options, scripted overrides) are never persisted as real tournament
@@ -504,8 +511,63 @@ stay distinct: `UnknownOperationError`, `InvalidOperationInputError`,
 `StaleProposalError`, `ConfirmationRequiredError`/`ConfirmationDeniedError`, domain
 errors, and `PairingError` diagnostics are not flattened into generic strings.
 
-No additional schema migration is needed for E6 proposals: plan persistence uses schema
-version 4, and proposal identity still lives in the existing audit details column.
+### Sequential proposal groups (E7.1)
+
+`ProposalClient.create_group(...)` / `propose_group(...)` plan an ordered sequence of
+independent candidates supplied as `OperationRequest(operation, arguments)` values:
+
+```python
+from dornkirk.application import OperationRequest, ProposalGroupExecutionResult
+
+group = client.create_group(
+    [
+        OperationRequest("add_division", AddDivisionInput("Open")),
+        OperationRequest("add_player", AddPlayerInput(division_id, PlayerDetails("Erin"))),
+    ],
+    context=human,
+)
+preview = client.preview_group(group.group_id)
+result = client.execute_group(group.group_id)  # synonym: confirm_group
+assert isinstance(result, ProposalGroupExecutionResult)
+```
+
+Each candidate is validated and planned sequentially against the projected target snapshot
+of the previous accepted item, not only the original repository state, and planning stays
+side-effect-free (no repository/audit writes, persistent version increments, or clock
+reads). Accepted items retain their own stable `proposal_id`/item identity, exact
+`MutationPlan`, base/target snapshots and versions, and single-operation preview.
+Generated domain IDs and item proposal IDs are allocated once during group planning and
+reused exactly on execution. Invalid arguments, unknown/query operations, domain
+preconditions, and pairing failures are captured as structured `ProposalGroupItemFailure`
+values with typed error type/category/message/context and full `PairingError` diagnostics;
+a rejected candidate leaves projected state unchanged so later accepted candidates still
+plan against the last valid projected state.
+
+A group binds its `RequestContext` actor/source and derives its aggregate policy from the
+registry: `CONFIRM` if any accepted item requires confirmation, otherwise `NONE`
+(empty-accepted/clarification-only groups use `NONE`). `execute_group`/`confirm_group`
+calls a confirmation handler once with the aggregate `ProposalGroupPreview` for `CONFIRM`
+groups and raises `GroupConfirmationRequiredError`/`GroupConfirmationDeniedError` (typed
+`ConfirmationRequiredError`/`ConfirmationDeniedError` subclasses) without executing
+anything when missing/denied; `NONE` groups ignore supplied handlers.
+
+Execution is deliberately **partial and independent, not all-or-nothing**: accepted items
+are applied in order through the normal atomic commit path, each with its own state-version
+increment, audit entry, actor/source attribution, `proposal_id`, and collision-safe
+structured `group_id`/item index details in the existing audit details JSON (no schema
+migration). Each item result exposes its operation/identities, resulting snapshot/version/
+audit entry, `already_executed`, or structured failure. If external state changes, affected
+items are reported as stale per-item results without writes or clock reads and are never
+silently replanned; already-completed items return `already_executed=True` on repeated
+execution while remaining fresh items can still execute when their exact captured base
+snapshot/version matches. `run_group(...)` is a create-and-execute convenience. Group
+retrieval/listing/preview (`get_group`, `list_groups`, `preview_group`, `get_group_item`,
+`preview_group_item`) mirrors the proposal API, with distinct typed errors for unknown
+group/item IDs. Single-proposal `ProposalClient` behavior remains unchanged.
+
+No additional schema migration is needed for E6 proposals or E7.1 groups: plan persistence
+uses schema version 4, and proposal/group identity still lives in the existing audit
+details column.
 
 Runnable examples:
 

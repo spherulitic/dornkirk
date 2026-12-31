@@ -246,3 +246,66 @@ class ConfirmationDeniedError(ProposalError):
         super().__init__(
             f"Confirmation denied for proposal {proposal_id!r} for operation {operation!r}."
         )
+
+
+class ProposalGroupError(ProposalError):
+    """Base class for sequential proposal-group lifecycle and confirmation failures."""
+
+
+class UnknownProposalGroupError(UnknownProposalError, ProposalGroupError):
+    """No proposal group with the requested identity exists in this client session."""
+
+    def __init__(self, group_id: str) -> None:
+        self.group_id = group_id
+        self.proposal_id = group_id
+        ProposalError.__init__(self, f"Unknown proposal group {group_id!r} in this client session.")
+
+
+# Short alias for callers that name the namespace rather than the lifecycle prefix.
+UnknownGroupError = UnknownProposalGroupError
+
+
+class UnknownGroupItemError(UnknownProposalError, ProposalGroupError):
+    """No accepted item with the requested identity exists in a proposal group."""
+
+    def __init__(self, group_id: str, item_id: str) -> None:
+        self.group_id = group_id
+        self.item_id = item_id
+        self.proposal_id = item_id
+        ProposalError.__init__(
+            self,
+            f"Unknown item {item_id!r} in proposal group {group_id!r} in this client session.",
+        )
+
+
+class GroupConfirmationRequiredError(ConfirmationRequiredError):
+    """A confirmation-required proposal group was executed without a handler."""
+
+    def __init__(self, group_id: str, operations: Sequence[str]) -> None:
+        self.group_id = group_id
+        self.proposal_id = group_id
+        self.operation = "proposal_group"
+        self.operations = tuple(operations)
+        ProposalError.__init__(
+            self,
+            f"Proposal group {group_id!r} requires an explicit confirmation handler.",
+        )
+
+
+class GroupConfirmationDeniedError(ConfirmationDeniedError):
+    """A confirmation handler rejected a proposal group."""
+
+    def __init__(self, group_id: str, operations: Sequence[str]) -> None:
+        self.group_id = group_id
+        self.proposal_id = group_id
+        self.operation = "proposal_group"
+        self.operations = tuple(operations)
+        ProposalError.__init__(
+            self,
+            f"Confirmation denied for proposal group {group_id!r}.",
+        )
+
+
+# Descriptive aliases matching the proposal-group model names.
+ProposalGroupConfirmationRequiredError = GroupConfirmationRequiredError
+ProposalGroupConfirmationDeniedError = GroupConfirmationDeniedError

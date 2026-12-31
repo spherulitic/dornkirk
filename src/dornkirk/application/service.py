@@ -762,6 +762,15 @@ class TournamentService:
             base: Tournament | None = self._repository.get()
         except TournamentNotFoundError:
             base = None
+        return self._plan_against(operation, arguments, base=base)
+
+    def _plan_against(
+        self,
+        operation: str,
+        arguments: object,
+        *,
+        base: Tournament | None,
+    ) -> MutationPlan:
         return plan_mutation(
             operation,
             arguments,
