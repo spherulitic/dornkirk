@@ -44,8 +44,8 @@ FORBIDDEN_FRAGMENTS = (
 def test_catalog_generates_query_and_proposal_tool_per_registry_entry() -> None:
     catalog = default_tool_catalog()
     entries_by_name = {entry.name: entry for entry in OPERATION_REGISTRY}
-    assert len(entries_by_name) == 42
-    assert len(catalog) == 42 + 4
+    assert len(entries_by_name) == 44
+    assert len(catalog) == 44 + 4
     assert catalog.names() == tuple(sorted(catalog.names()))
     assert catalog == ToolCatalog.from_registry()
     assert catalog == default_tool_catalog()
@@ -96,7 +96,7 @@ def test_catalog_generates_query_and_proposal_tool_per_registry_entry() -> None:
         LIST_PLAYER_CANDIDATES_TOOL,
     }
     assert len(catalog.list_tools(ToolKind.QUERY)) == 6
-    assert len(catalog.list_tools(ToolKind.PROPOSAL)) == 36
+    assert len(catalog.list_tools(ToolKind.PROPOSAL)) == 38
 
 
 def test_tool_descriptions_schemas_and_order_are_deterministic_and_registry_driven() -> None:

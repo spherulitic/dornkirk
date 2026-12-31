@@ -1,4 +1,5 @@
 import json
+from datetime import UTC, datetime
 from typing import Any, cast
 from uuid import UUID
 
@@ -10,6 +11,7 @@ from dornkirk.application import (
     AddDraftBoardInput,
     AddDraftStandaloneOutcomeInput,
     AddPlayerInput,
+    ApplyWespaPlayerRecordInput,
     AuditHistoryInput,
     CompleteTournamentInput,
     ConvertGameToByeForfeitInput,
@@ -27,6 +29,7 @@ from dornkirk.application import (
     KingOfTheHillOptions,
     ManualBoard,
     ManualOptions,
+    MarkPlayerNewUnratedInput,
     MovePlayerInput,
     PairingOptions,
     PairRoundInput,
@@ -90,6 +93,7 @@ from dornkirk.tournament_plan import ManualBoard as PlanManualBoard
 from dornkirk.tournament_plan import ManualOptions as PlanManualOptions
 from dornkirk.tournament_plan import SeededRandomOptions as PlanSeededRandomOptions
 from dornkirk.tournament_plan import StrategyRef as PlanStrategyRef
+from dornkirk.wespa import WespaPlayerRecord
 from tests.plan.helpers import base_plan
 
 
@@ -117,6 +121,17 @@ def _representative_inputs() -> dict[str, object]:
             PlayerDetails("Alice", wespa_id="W1", rating=1800, country="NZL"),
             display_number=3,
         ),
+        "apply_wespa_player_record": ApplyWespaPlayerRecordInput(
+            P1,
+            WespaPlayerRecord(
+                "3039",
+                "Alice",
+                "USA",
+                1777,
+                "https://wespa-api.example/v2/player/3039",
+            ),
+            datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
+        ),
         "audit_history": AuditHistoryInput(),
         "complete_tournament": CompleteTournamentInput(),
         "convert_game_to_bye_forfeit": ConvertGameToByeForfeitInput(
@@ -140,6 +155,7 @@ def _representative_inputs() -> dict[str, object]:
         "get_round": GetRoundInput(DIV, 1),
         "get_tournament": GetTournamentInput(),
         "get_tournament_plan": GetTournamentPlanInput(),
+        "mark_player_new_unrated": MarkPlayerNewUnratedInput(P1),
         "move_player": MovePlayerInput(P1, DIV2, display_number=2),
         "pair_round": PairRoundInput(
             DIV,

@@ -19,6 +19,7 @@ contracts raise ``InvalidOperationInputError``; domain/lifecycle, repository, an
 """
 
 import dataclasses
+import datetime
 import enum
 import sys
 import types
@@ -198,6 +199,10 @@ def _validate_value(
     if annotation is uuid.UUID:
         if not isinstance(value, uuid.UUID):
             raise _Mismatch("UUID", path)
+        return
+    if annotation is datetime.datetime:
+        if not isinstance(value, datetime.datetime):
+            raise _Mismatch("datetime", path)
         return
     if annotation is bytes:
         if not isinstance(value, bytes):

@@ -51,6 +51,8 @@ from dornkirk.domain.tournament import (
     RulesetRef,
     Tournament,
     TournamentStatus,
+    WespaValidation,
+    WespaValidationStatus,
 )
 
 __all__ = [
@@ -98,6 +100,8 @@ __all__ = [
     "TournamentNotReadyError",
     "TournamentPlanRecord",
     "TournamentStatus",
+    "WespaValidation",
+    "WespaValidationStatus",
     "decode_schedule_policy_options",
     "encode_schedule_policy_options",
 ]

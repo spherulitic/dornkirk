@@ -91,7 +91,13 @@ def test_nested_dataclass_optional_union_enum_and_diagnostic_schemas() -> None:
     details = _obj(player_properties["details"])
     assert details["title"] == "PlayerDetails"
     assert details["required"] == ["name"]
-    assert set(_obj(details["properties"])) == {"name", "wespa_id", "rating", "country"}
+    assert set(_obj(details["properties"])) == {
+        "name",
+        "wespa_id",
+        "rating",
+        "country",
+        "wespa_validation",
+    }
 
     reconfigure = input_schema("reconfigure_tournament")
     assert reconfigure["title"] == ReconfigureTournamentInput.__name__

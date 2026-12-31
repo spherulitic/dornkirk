@@ -14,6 +14,7 @@ from dornkirk.application import (
     AddDraftBoardInput,
     AddDraftStandaloneOutcomeInput,
     AddPlayerInput,
+    ApplyWespaPlayerRecordInput,
     AuditHistoryInput,
     ChangeSource,
     CompleteTournamentInput,
@@ -31,6 +32,7 @@ from dornkirk.application import (
     InMemoryTournamentRepository,
     InvalidOperationInputError,
     ManualOptions,
+    MarkPlayerNewUnratedInput,
     MovePlayerInput,
     MutationPlan,
     OperationDispatcher,
@@ -107,6 +109,7 @@ from dornkirk.tournament_plan import (
 from dornkirk.tournament_plan import PlayerDetails as PlanPlayerDetails
 from dornkirk.tournament_plan import RoundRobinOptions as PlanRoundRobinOptions
 from dornkirk.tournament_plan import RulesetRef as PlanRulesetRef
+from dornkirk.wespa import WespaPlayerRecord
 
 NOW = datetime(2026, 1, 15, 9, 30, tzinfo=UTC)
 HUMAN = RequestContext(Actor("director", "Tournament Director"), ChangeSource.HUMAN)
@@ -356,6 +359,28 @@ def _scenario_update_player(service: TournamentService) -> object:
     return UpdatePlayerInput(
         player_id=_player_named(tournament, "Alice").id,
         details=PlayerDetails("Alice Smith", "W1", 1850, "CAN"),
+    )
+
+
+def _scenario_apply_wespa_player_record(service: TournamentService) -> object:
+    tournament, _, _ = _populated(service)
+    return ApplyWespaPlayerRecordInput(
+        player_id=_player_named(tournament, "Alice").id,
+        record=WespaPlayerRecord(
+            "3039",
+            "Alice Smith",
+            "USA",
+            1777,
+            "https://wespa-api.example/v2/player/3039",
+        ),
+        retrieved_at=datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
+    )
+
+
+def _scenario_mark_player_new_unrated(service: TournamentService) -> object:
+    tournament, _, _ = _populated(service)
+    return MarkPlayerNewUnratedInput(
+        player_id=_player_named(tournament, "Alice").id,
     )
 
 
@@ -627,6 +652,7 @@ SCENARIOS: dict[str, Callable[[TournamentService], object]] = {
     "add_draft_board": _scenario_add_draft_board,
     "add_draft_standalone_outcome": _scenario_add_draft_standalone_outcome,
     "add_player": _scenario_add_player,
+    "apply_wespa_player_record": _scenario_apply_wespa_player_record,
     "complete_tournament": _scenario_complete_tournament,
     "convert_game_to_bye_forfeit": _scenario_convert_game_to_bye_forfeit,
     "correct_bye_forfeit_spread": _scenario_correct_bye_forfeit_spread,
@@ -634,6 +660,7 @@ SCENARIOS: dict[str, Callable[[TournamentService], object]] = {
     "correct_standalone_outcome_spread": _scenario_correct_standalone_outcome_spread,
     "create_round": _scenario_create_round,
     "create_tournament": _scenario_create_tournament,
+    "mark_player_new_unrated": _scenario_mark_player_new_unrated,
     "move_player": _scenario_move_player,
     "pair_round": _scenario_pair_round,
     "record_game_result": _scenario_record_game_result,
@@ -691,7 +718,7 @@ def _history_or_empty(service: TournamentService) -> tuple[object, ...]:
 
 
 def test_scenarios_cover_every_registered_mutation() -> None:
-    assert len(MUTATION_NAMES) == 36
+    assert len(MUTATION_NAMES) == 38
     assert set(SCENARIOS) == set(MUTATION_NAMES)
 
 

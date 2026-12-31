@@ -73,7 +73,7 @@ def encode_schedule_policy_options(options_json: str, as_of_round: int | None) -
 
     Policies without ``as_of_round`` keep the historical plain options-object
     representation. Policies with explicit as-of metadata are wrapped under the
-    reserved :data:`SCHEDULE_POLICY_WRAPPER_KEY` key so schema version 4 storage
+    reserved :data:`SCHEDULE_POLICY_WRAPPER_KEY` key so the v4+ storage
     needs no migration while existing plain rows remain readable.
     """
 

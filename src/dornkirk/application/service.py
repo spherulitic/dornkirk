@@ -1,6 +1,7 @@
 """Application operations and queries for one opened tournament."""
 
 from collections.abc import Sequence
+from datetime import datetime
 
 from dornkirk.application.audit import AuditDetails, AuditEntry, RequestContext
 from dornkirk.application.errors import TournamentNotFoundError
@@ -19,6 +20,7 @@ from dornkirk.application.registry import (
     AddDraftBoardInput,
     AddDraftStandaloneOutcomeInput,
     AddPlayerInput,
+    ApplyWespaPlayerRecordInput,
     CompleteTournamentInput,
     ConvertGameToByeForfeitInput,
     CorrectByeForfeitSpreadInput,
@@ -26,6 +28,7 @@ from dornkirk.application.registry import (
     CorrectStandaloneOutcomeSpreadInput,
     CreateRoundInput,
     CreateTournamentInput,
+    MarkPlayerNewUnratedInput,
     MovePlayerInput,
     PairRoundInput,
     PrepareTournamentInput,
@@ -67,6 +70,7 @@ from dornkirk.domain import (
 from dornkirk.pairing import StrategyRef
 from dornkirk.rules import DivisionStandings, calculate_standings
 from dornkirk.tournament_plan import TournamentPlan
+from dornkirk.wespa import WespaPlayerRecord
 
 
 class TournamentService:
@@ -223,6 +227,40 @@ class TournamentService:
         return self._execute(
             "update_player",
             UpdatePlayerInput(player_id=player_id, details=details),
+            context,
+        )
+
+    def apply_wespa_player_record(
+        self,
+        player_id: PlayerId,
+        record: WespaPlayerRecord,
+        *,
+        context: RequestContext,
+        retrieved_at: datetime,
+    ) -> Tournament:
+        """Validate a player against an explicitly selected WESPA directory record."""
+
+        return self._execute(
+            "apply_wespa_player_record",
+            ApplyWespaPlayerRecordInput(
+                player_id=player_id,
+                record=record,
+                retrieved_at=retrieved_at,
+            ),
+            context,
+        )
+
+    def mark_player_new_unrated(
+        self,
+        player_id: PlayerId,
+        *,
+        context: RequestContext,
+    ) -> Tournament:
+        """Record operator confirmation that a player has no WESPA record yet."""
+
+        return self._execute(
+            "mark_player_new_unrated",
+            MarkPlayerNewUnratedInput(player_id=player_id),
             context,
         )
 

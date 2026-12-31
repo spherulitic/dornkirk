@@ -9,6 +9,7 @@ precondition and error metadata, and a centrally managed confirmation policy.
 
 from collections.abc import Iterator
 from dataclasses import dataclass, is_dataclass
+from datetime import datetime
 from enum import StrEnum
 
 from dornkirk.application.audit import AuditEntry
@@ -55,6 +56,7 @@ from dornkirk.domain import (
 from dornkirk.pairing import StrategyRef
 from dornkirk.rules import DivisionStandings, UnsupportedRulesetError
 from dornkirk.tournament_plan import PlanValidationError, TournamentPlan
+from dornkirk.wespa import WespaPlayerRecord
 
 
 class OperationKind(StrEnum):
@@ -269,6 +271,22 @@ class UpdatePlayerInput:
 
     player_id: PlayerId
     details: PlayerDetails
+
+
+@dataclass(frozen=True, slots=True)
+class ApplyWespaPlayerRecordInput:
+    """Semantic arguments for importing one selected WESPA player record."""
+
+    player_id: PlayerId
+    record: WespaPlayerRecord
+    retrieved_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class MarkPlayerNewUnratedInput:
+    """Semantic arguments for confirming a player has no WESPA record yet."""
+
+    player_id: PlayerId
 
 
 @dataclass(frozen=True, slots=True)
@@ -1108,6 +1126,38 @@ def _build_entries() -> tuple[OperationEntry, ...]:
             audit_operation="player.update",
         ),
         _mutation(
+            "apply_wespa_player_record",
+            "Import an explicitly selected WESPA player record during setup.",
+            input_type=ApplyWespaPlayerRecordInput,
+            preconditions=(
+                P_TOURNAMENT_EXISTS,
+                P_TOURNAMENT_IN_SETUP,
+                P_PLAYER_EXISTS,
+                P_WESPA_ID_UNIQUE,
+            ),
+            errors=_mutation_errors(
+                E_TOURNAMENT_NOT_IN_SETUP,
+                E_PLAYER_NOT_FOUND,
+                E_INVALID_VALUE,
+                E_DUPLICATE,
+            ),
+            policy=ConfirmationPolicy.CONFIRM,
+            audit_operation="player.wespa_verify",
+        ),
+        _mutation(
+            "mark_player_new_unrated",
+            "Confirm that a setup-stage player is a new, unrated WESPA player.",
+            input_type=MarkPlayerNewUnratedInput,
+            preconditions=(P_TOURNAMENT_EXISTS, P_TOURNAMENT_IN_SETUP, P_PLAYER_EXISTS),
+            errors=_mutation_errors(
+                E_TOURNAMENT_NOT_IN_SETUP,
+                E_PLAYER_NOT_FOUND,
+                E_INVALID_VALUE,
+            ),
+            policy=ConfirmationPolicy.CONFIRM,
+            audit_operation="player.wespa_confirm_new",
+        ),
+        _mutation(
             "move_player",
             "Move a player between divisions, optionally auto-assigning a number.",
             input_type=MovePlayerInput,
@@ -1729,6 +1779,7 @@ __all__ = [
     "AddDraftBoardInput",
     "AddDraftStandaloneOutcomeInput",
     "AddPlayerInput",
+    "ApplyWespaPlayerRecordInput",
     "AuditHistoryInput",
     "CompleteTournamentInput",
     "ConfirmationPolicy",
@@ -1745,6 +1796,7 @@ __all__ = [
     "GetRoundInput",
     "GetTournamentInput",
     "GetTournamentPlanInput",
+    "MarkPlayerNewUnratedInput",
     "MovePlayerInput",
     "OperationEntry",
     "OperationKind",

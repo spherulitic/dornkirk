@@ -236,6 +236,53 @@ handler. Missing hint/path, missing report, or headless opener failures show cle
 messages. There is no in-terminal HTML viewer, and artifacts stay separate from the
 tournament database.
 
+## Reports, WESPA player checks, and .TOU submission
+
+After scores are entered, generate printable reports from the tournament file without
+changing it:
+
+```sh
+uv run python -m dornkirk.cli reports ~/tournaments/club-night.db \
+  --output ~/tournaments/club-night-reports
+```
+
+The output directory contains self-contained HTML: `pairings.html`, `standings.html`,
+`scorecards.html`, and `index.html`. It opens in any browser and prints with the browser's
+print command. The TUI `--artifacts` option can point at the report directory.
+
+Before a WESPA submission, check each player against the public WESPA player directory.
+Search first, then import the exact player id you selected:
+
+```sh
+uv run python -m dornkirk.cli wespa-search "Player Name"
+uv run python -m dornkirk.cli wespa-verify ~/tournaments/club-night.db \
+  --division Open --player 1 --wespa-id 3039
+```
+
+`wespa-verify` imports the WESPA canonical name, country, rating, and id, and records
+the source URL, retrieval time, and payload digest. If a player genuinely has no WESPA
+record, explicitly confirm that they are new and unrated:
+
+```sh
+uv run python -m dornkirk.cli wespa-confirm-new ~/tournaments/club-night.db \
+  --division Open --player 2
+```
+
+Players left unverified block `.TOU` export; Dornkirk never guesses that an unchecked
+name is a new player. Once all rounds are complete and players are verified or confirmed
+new, export one `.TOU` file per division:
+
+```sh
+uv run python -m dornkirk.cli export-tou ~/tournaments/club-night.db \
+  --date 31.12.2026 --output ~/tournaments/club-night-tou
+```
+
+`.TOU` export is preflighted atomically: unresolved active players, incomplete rounds,
+and unverified players produce an error and no files. Withdrawn players are padded with
+`0000` forfeit losses; byes encode `2000 + recorded bye spread`; make-up games fill their
+original round. Today the submission step is emailing the generated file(s) to the WESPA
+Ratings Officer. Dornkirk does not upload to WESPA.
+
 ## Pairing choices
 
 Pairing is always recorded with its strategy, seed, rules snapshot, and decision trace.
@@ -343,7 +390,7 @@ uv run python -m dornkirk.cli batch examples/lab_plan.toml examples/lab_scenario
   plan/schedule metadata, pairing provenance, and audit history.
 - The database uses rollback journal mode, not WAL. Close Dornkirk cleanly before copying
   the file; a cleanly closed file can be copied, archived, and reopened. Opening a
-  schema-v1/2/3 file upgrades it transactionally to schema v4; a newer unsupported
+  schema-v1/2/3/4 file upgrades it transactionally to schema v5; a newer unsupported
   schema is refused without modification.
 - Do not edit the database by hand. Use the TUI/assistant/headless operations so changes
   are validated, versioned, and audited.
@@ -353,9 +400,10 @@ uv run python -m dornkirk.cli batch examples/lab_plan.toml examples/lab_scenario
 
 ## Current limitations
 
-- **Reporting/interchange:** WESPA API interchange and final print-quality reports
-  (E9) are not implemented yet. Simulation HTML is an inspection artifact, not a final
-  tournament report.
+- **Reporting/submission:** printable HTML reports and `.TOU` export are implemented.
+  WESPA does not currently accept API submissions, so Dornkirk prepares the files for
+  email and does not upload them. Simulation HTML remains an inspection artifact, not a
+  final tournament report.
 - **Pairing:** rounds must be created explicitly; Dornkirk never re-pairs automatically
   after withdrawals, corrections, repairs, or other event-day changes. Round-robin
   variants, `swiss_order`, `top_down_swiss`, Chew pairing, and automatic repeat
