@@ -549,8 +549,18 @@ draft edits clear provenance; lifecycle and result/event-day operations preserve
 Pairing failures, invalid options, as-of snapshots, or seeds, unsupported strategies, and
 invalid strategy results raise `PairingError` with structured `diagnostics` (stable
 `DiagnosticCode`, message, and context) for later explanation. Failed attempts write no
-plan, save, version increment, audit entry, or provenance. Quartile single-round pairing is
-available; three-round block workflow/continuity is tracked separately.
+plan, save, version increment, audit entry, or provenance.
+
+Quartile runs in fixed three-round blocks through `pair_round`: a fresh block at round
+`s` uses `QuartileOptions()` or `QuartileOptions(block_start_round=s)` and records its
+resolved block start/offset plus as-of/seed in canonical provenance and audit details.
+Continuation rounds `s+1`/`s+2` require `QuartileOptions(block_start_round=s)`, reuse the
+block-start snapshot and fixed groups regardless of intervening results, and refuse
+atomically on missing/cleared/non-quartile prior provenance, mismatched block metadata or
+as-of/seed/options, roster/status/history drift, out-of-block rounds, or attempts to
+restart/switch strategies over an unfinished block. After `s+2` a fresh block or another
+strategy is allowed; direct draft edits clear provenance and later continuation refuses
+rather than silently regrouping.
 
 ### Tournament plans and preparation (E4.2)
 

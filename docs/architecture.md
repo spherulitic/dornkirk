@@ -44,8 +44,10 @@ frozen `PairingRequest`, invokes the single `pair` dispatch entry point, indepen
 validates the accepted `PairingResult` with the shared validator, and translates it back
 into domain boards and standalone byes. Baseline manual, seeded-random, and round-robin
 strategies plus King-of-the-Hill, Queen-of-the-Hill, regular WESPA Swiss, and fixed-group
-Quartile pairing are implemented in the pure pairing package; application-level Quartile
-block workflow and snapshot projection remain in E5.4, and no operation re-pairs players
+Quartile pairing are implemented in the pure pairing package. The application layer
+projects explicit as-of snapshots and enforces Quartile three-round block continuity from
+persisted provenance (fixed block-start snapshot/groups, atomic refusal of mismatches,
+roster drift, and unfinished-block restarts/switches), and no operation re-pairs players
 automatically after withdrawals, corrections, or other event-day changes.
 
 ## Dependency direction
@@ -559,8 +561,9 @@ remain empty (stdlib only for the engine and assistant adapter).
 Assistant transcripts remain memory-only (`AssistantSession.history`, reset/session
 scoped; the TUI gateway also clears its memory-only turns on open/close/switch/reset); the
 tournament database schema stays version 4 with no transcript, credential, or evaluation
-tables. Out of scope/remaining future work: Quartile application-level projection/workflow
-(E5.4), final reports/interchange (E9), hosted/web front end, multi-user/server auth,
+tables. Out of scope/remaining future work: tournament-plan/simulation/CLI documentation
+and acceptance breadth for pairing (E5.5), final reports/interchange (E9), hosted/web front
+end, multi-user/server auth,
 streaming/local-model quality guarantees, retrieval over documents, and autonomous
 confirmation.
 
