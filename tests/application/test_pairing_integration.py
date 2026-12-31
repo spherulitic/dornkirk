@@ -601,6 +601,7 @@ def test_manual_failures_raise_typed_diagnostics_and_preserve_state(
     assert unsupported_strategy.value.diagnostics[0].context["supported_strategies"] == (
         "king_of_the_hill",
         "manual",
+        "quartile",
         "queen_of_the_hill",
         "round_robin",
         "seeded_random",

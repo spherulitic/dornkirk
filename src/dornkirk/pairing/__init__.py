@@ -14,6 +14,7 @@ from dornkirk.pairing.models import (
     PairingResult,
     PlayerHistory,
     PlayerId,
+    QuartileOptions,
     QueenOfTheHillOptions,
     ResultBoard,
     RoundRobinOptions,
@@ -30,6 +31,7 @@ from dornkirk.pairing.serialization import serialize_request, serialize_trace
 from dornkirk.pairing.strategies import (
     KING_OF_THE_HILL_STRATEGY,
     MANUAL_STRATEGY,
+    QUARTILE_STRATEGY,
     QUEEN_OF_THE_HILL_STRATEGY,
     ROUND_ROBIN_STRATEGY,
     SEEDED_RANDOM_STRATEGY,
@@ -47,6 +49,7 @@ from dornkirk.pairing.validation import (
 __all__ = [
     "KING_OF_THE_HILL_STRATEGY",
     "MANUAL_STRATEGY",
+    "QUARTILE_STRATEGY",
     "QUEEN_OF_THE_HILL_STRATEGY",
     "ROUND_ROBIN_STRATEGY",
     "SEEDED_RANDOM_STRATEGY",
@@ -67,6 +70,7 @@ __all__ = [
     "PairingStrategy",
     "PlayerHistory",
     "PlayerId",
+    "QuartileOptions",
     "QueenOfTheHillOptions",
     "ResultBoard",
     "RoundRobinOptions",

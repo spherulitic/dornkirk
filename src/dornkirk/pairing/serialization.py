@@ -10,6 +10,7 @@ from dornkirk.pairing.models import (
     PairingPlayer,
     PairingRequest,
     PlayerHistory,
+    QuartileOptions,
     QueenOfTheHillOptions,
     RoundRobinOptions,
     SeededRandomOptions,
@@ -67,6 +68,11 @@ def _options_to_dict(options: PairingOptions) -> dict[str, JsonValue]:
         return {
             "kind": "swiss",
             "allowed_repeats": options.allowed_repeats,
+        }
+    if isinstance(options, QuartileOptions):
+        return {
+            "kind": "quartile",
+            "block_start_round": options.block_start_round,
         }
     raise TypeError(f"Unsupported pairing options type: {type(options).__name__}")
 

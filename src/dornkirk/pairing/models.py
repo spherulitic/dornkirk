@@ -139,7 +139,7 @@ class QueenOfTheHillOptions:
 class SwissOptions:
     """Typed options for regular WESPA/tsh-style Swiss pairing.
 
-    ``allowed_repeats`` is a hard maximum repeat allowance. A value of ``n``
+    ``allowed_repeats`` is a hard repeat allowance. A value of ``n``
     permits a pair to meet at most ``n + 1`` times in total, so a pair with
     ``p`` prior meetings is legal only while ``p <= n``. Values are validated
     as non-negative integers (booleans are rejected).
@@ -149,6 +149,23 @@ class SwissOptions:
     kind: ClassVar[Literal["swiss"]] = "swiss"
 
 
+@dataclass(frozen=True, slots=True)
+class QuartileOptions:
+    """Typed options for fixed-group three-round Quartile pairing.
+
+    ``block_start_round`` identifies the first round of the three-round block.
+    ``None`` starts a block at the request's ``round_number``. A continuation
+    round must lie within ``block_start_round`` through
+    ``block_start_round + 2``; values are validated as positive integers
+    (booleans are rejected). The pure strategy consumes the supplied snapshot
+    for every round; roster and as-of snapshot continuity for continuation
+    rounds is enforced by the application layer.
+    """
+
+    block_start_round: int | None = None
+    kind: ClassVar[Literal["quartile"]] = "quartile"
+
+
 type PairingOptions = (
     ManualOptions
     | SeededRandomOptions
@@ -156,6 +173,7 @@ type PairingOptions = (
     | KingOfTheHillOptions
     | QueenOfTheHillOptions
     | SwissOptions
+    | QuartileOptions
 )
 
 
@@ -217,6 +235,10 @@ class TraceEventKind(StrEnum):
     SCORE_GROUP_MERGED = "score_group_merged"
     WHOLE_DIVISION_FALLBACK = "whole_division_fallback"
     REPEAT_USED = "repeat_used"
+    QUARTILE_BLOCK_SELECTED = "quartile_block_selected"
+    QUARTILE_CONSTRUCTED = "quartile_constructed"
+    QUARTILE_GROUP_FORMED = "quartile_group_formed"
+    SCHEDULE_SELECTED = "schedule_selected"
 
 
 @dataclass(frozen=True, slots=True)

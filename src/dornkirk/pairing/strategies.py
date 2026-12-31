@@ -15,6 +15,11 @@ fewest-byes bye rule first, ignore repeat history completely, pair by ranked
 position (adjacent for KOTH; blocks of four 1v3/2v4 for QOTH), and apply the
 shared orientation priority rule with seeded fallback. Both emit structured
 trace events for equal-rank ties, byes, boards, and orientation decisions.
+Quartile pairing builds fixed three-round serpentine groups for fields of at
+least eight eligible players, applies deterministic group schedules (including
+fixed byes in groups of five and three-plus-BYE), supports explicit block
+continuation within a three-round window, and uses the same ranking,
+orientation, and trace helpers.
 """
 
 from collections.abc import Callable, Mapping
@@ -30,6 +35,7 @@ from dornkirk.pairing._common import (
     select_bye,
 )
 from dornkirk.pairing._prng import SplitMix64
+from dornkirk.pairing._quartile import pair_quartile
 from dornkirk.pairing._swiss import pair_swiss
 from dornkirk.pairing.diagnostics import DiagnosticCode, diagnostic
 from dornkirk.pairing.models import (
@@ -39,6 +45,7 @@ from dornkirk.pairing.models import (
     PairingPlayer,
     PairingRequest,
     PairingResult,
+    QuartileOptions,
     QueenOfTheHillOptions,
     ResultBoard,
     RoundRobinOptions,
@@ -48,6 +55,7 @@ from dornkirk.pairing.models import (
     TraceEvent,
 )
 from dornkirk.pairing.validation import (
+    quartile_option_diagnostics,
     swiss_option_diagnostics,
     validate_request,
     validate_result,
@@ -59,6 +67,7 @@ ROUND_ROBIN_STRATEGY = StrategyRef("round_robin", "1")
 KING_OF_THE_HILL_STRATEGY = StrategyRef("king_of_the_hill", "1")
 QUEEN_OF_THE_HILL_STRATEGY = StrategyRef("queen_of_the_hill", "1")
 SWISS_STRATEGY = StrategyRef("swiss", "1")
+QUARTILE_STRATEGY = StrategyRef("quartile", "1")
 
 
 class PairingStrategy(Protocol):
@@ -371,6 +380,21 @@ class _SwissStrategy:
         return pair_swiss(request, self.strategy, options)
 
 
+class _QuartileStrategy:
+    @property
+    def strategy(self) -> StrategyRef:
+        return QUARTILE_STRATEGY
+
+    def pair(self, request: PairingRequest) -> PairingResult | PairingFailure:
+        options = request.options
+        if not isinstance(options, QuartileOptions):
+            return _invalid_options(request, "QuartileOptions")
+        option_diagnostics = quartile_option_diagnostics(request, options)
+        if option_diagnostics:
+            return PairingFailure(option_diagnostics)
+        return pair_quartile(request, self.strategy, options)
+
+
 _STRATEGIES: Mapping[StrategyRef, PairingStrategy] = MappingProxyType(
     {
         MANUAL_STRATEGY: _ManualStrategy(),
@@ -379,6 +403,7 @@ _STRATEGIES: Mapping[StrategyRef, PairingStrategy] = MappingProxyType(
         KING_OF_THE_HILL_STRATEGY: _KingOfTheHillStrategy(),
         QUEEN_OF_THE_HILL_STRATEGY: _QueenOfTheHillStrategy(),
         SWISS_STRATEGY: _SwissStrategy(),
+        QUARTILE_STRATEGY: _QuartileStrategy(),
     }
 )
 

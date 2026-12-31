@@ -3,7 +3,12 @@
 from collections import Counter
 
 from dornkirk.pairing.diagnostics import Diagnostic, DiagnosticCode, diagnostic
-from dornkirk.pairing.models import PairingRequest, PairingResult, SwissOptions
+from dornkirk.pairing.models import (
+    PairingRequest,
+    PairingResult,
+    QuartileOptions,
+    SwissOptions,
+)
 
 
 def _is_positive_int(value: object) -> bool:
@@ -40,6 +45,55 @@ def swiss_option_diagnostics(
             expected="non-negative integer",
         ),
     )
+
+
+def quartile_option_diagnostics(
+    request: PairingRequest,
+    options: QuartileOptions,
+) -> tuple[Diagnostic, ...]:
+    """Validate typed Quartile option values and block continuation rounds."""
+
+    diagnostics: list[Diagnostic] = []
+    value = options.block_start_round
+    if value is not None and not _is_positive_int(value):
+        diagnostics.append(
+            diagnostic(
+                DiagnosticCode.INVALID_STRATEGY_OPTIONS,
+                "Quartile option block_start_round must be a positive integer "
+                "or None (booleans are not allowed).",
+                strategy=request.strategy.identifier,
+                version=request.strategy.version,
+                option="block_start_round",
+                value=_number_context(value),
+                actual_type=type(value).__name__,
+                expected="positive integer or None",
+            )
+        )
+        return tuple(diagnostics)
+
+    if not _is_positive_int(request.round_number):
+        return tuple(diagnostics)
+
+    block_start = request.round_number if value is None else value
+    assert isinstance(block_start, int)
+    if request.round_number < block_start or request.round_number > block_start + 2:
+        diagnostics.append(
+            diagnostic(
+                DiagnosticCode.UNSUPPORTED_ROUND_NUMBER,
+                f"Round {request.round_number} is outside the Quartile three-round "
+                f"block starting at round {block_start} (rounds {block_start}, "
+                f"{block_start + 1}, {block_start + 2}).",
+                strategy=request.strategy.identifier,
+                version=request.strategy.version,
+                round_number=request.round_number,
+                block_start_round=block_start,
+                block_end_round=block_start + 2,
+                allowed_rounds=tuple(
+                    str(round_number) for round_number in range(block_start, block_start + 3)
+                ),
+            )
+        )
+    return tuple(diagnostics)
 
 
 def _nonempty_str(value: object) -> bool:
@@ -119,6 +173,8 @@ def validate_request(request: PairingRequest) -> tuple[Diagnostic, ...]:
 
     if isinstance(request.options, SwissOptions):
         diagnostics.extend(swiss_option_diagnostics(request, request.options))
+    if isinstance(request.options, QuartileOptions):
+        diagnostics.extend(quartile_option_diagnostics(request, request.options))
 
     player_ids: list[str] = []
     for player in request.players:
