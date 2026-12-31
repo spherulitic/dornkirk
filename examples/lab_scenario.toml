@@ -1,0 +1,23 @@
+# Simulation-only scenario for examples/lab_plan.toml.
+# Dummy results fill unscripted boards deterministically; scripted overrides
+# replace two specific boards (including a draw). Not persisted as real setup.
+scenario_version = 1
+master_seed = 20260404
+
+[dummy_results]
+rating_influence = 0.25
+
+[[scripted_results]]
+division = "division-1"
+round = 1
+board = 1
+score_1 = 500
+score_2 = 320
+players = ["a1", "a2"]
+
+[[scripted_results]]
+division = "division-2"
+round = 1
+board = 1
+score_1 = 400
+score_2 = 400

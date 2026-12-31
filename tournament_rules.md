@@ -328,5 +328,8 @@ standings from a tournament snapshot and never stores standings in the tournamen
 - Standings are derived on demand and are not stored. Tournament state, including
   rounds, boards, participants, and outcomes, is persisted in the tournament snapshot,
   and every successful change is recorded in the audit history.
-- Only the `wespa 0.1` scoring profile is registered. Reports, simulations, and other
-  rules profiles are outside this profile.
+- Only the `wespa 0.1` scoring profile is registered. Reports, interchange, and other
+  rules profiles are outside this profile. Tournament plans describe real setup grouping
+  and schedule defaults (overridable at round/game level) rather than WESPA rules, and the
+  E4 simulation lab is a test-only runner over the same application operations, not a
+  separate rules profile.

@@ -1,0 +1,82 @@
+# Dornkirk E4 example plan: rating-grouped club lab tournament.
+# 6 players with group_size = 3 produce two 3-player (odd-field) divisions.
+# The plan is real setup data; simulation-only seed/results live in lab_scenario.toml.
+plan_version = 1
+
+[tournament]
+name = "Dornkirk Example Lab"
+planned_rounds = 3
+ruleset = { identifier = "wespa", version = "0.1" }
+default_bye_spread = 100
+default_forfeit_spread = -100
+
+[[players]]
+key = "a1"
+name = "Alice Example"
+wespa_id = "W2001"
+rating = 1900
+country = "USA"
+
+[[players]]
+key = "a2"
+name = "Bob Example"
+wespa_id = "W2002"
+rating = 1800
+country = "GBR"
+
+[[players]]
+key = "a3"
+name = "Cara Example"
+wespa_id = "W2003"
+rating = 1700
+country = "NZL"
+
+[[players]]
+key = "b1"
+name = "Dan Example"
+wespa_id = "W2004"
+rating = 1600
+country = "AUS"
+
+[[players]]
+key = "b2"
+name = "Eve Example"
+wespa_id = "W2005"
+rating = 1500
+country = "CAN"
+
+[[players]]
+key = "b3"
+name = "Finn Example"
+wespa_id = "W2006"
+rating = 1400
+country = "IRL"
+
+[grouping]
+mode = "rating"
+group_size = 3
+merge_remainder = true
+name_prefix = "Division"
+
+# Division 1 (a1, a2, a3): manual odd-field draw in round 1, then seeded-random
+# defaults (derived seeds from the scenario master seed) in rounds 2-3.
+[[schedule]]
+division = "division-1"
+rounds = "1"
+strategy = "manual"
+strategy_version = "1"
+options = { boards = [{ players = ["a1", "a2"], first_player = "a1" }], byes = ["a3"] }
+
+[[schedule]]
+division = "division-1"
+rounds = "2-3"
+strategy = "seeded_random"
+strategy_version = "1"
+
+# Division 2 (b1, b2, b3): deterministic 3-player round robin for all 3 rounds,
+# rotating one odd-field bye each round.
+[[schedule]]
+division = "division-2"
+rounds = "1-3"
+strategy = "round_robin"
+strategy_version = "1"
