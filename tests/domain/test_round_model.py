@@ -14,7 +14,6 @@ from dornkirk.domain import (
     InvalidValueError,
     PairingProvenance,
     Player,
-    PlayerDetails,
     PlayerId,
     PlayerNotActiveError,
     PlayerStatus,
@@ -31,6 +30,7 @@ from dornkirk.domain import (
     TournamentNotInProgressError,
     TournamentNotInSetupError,
 )
+from tests.support import confirmed_player
 
 TOURNAMENT_ID = TournamentId(UUID(int=1))
 DIV_A = DivisionId(UUID(int=2))
@@ -68,7 +68,7 @@ def _started_tournament(count: int = 4, *, planned_rounds: int = 6) -> Tournamen
             DIV_A,
             PLAYERS[index],
             index + 1,
-            PlayerDetails(f"Player {index + 1}"),
+            confirmed_player(f"Player {index + 1}"),
         )
     return tournament.start()
 
@@ -83,7 +83,7 @@ def _two_division_tournament() -> Tournament:
                 division_id,
                 player_id,
                 number,
-                PlayerDetails(f"Player {number}"),
+                confirmed_player(f"Player {number}"),
             )
     return tournament.start()
 
@@ -514,8 +514,8 @@ def test_starting_a_new_round_does_not_wait_for_an_earlier_round() -> None:
 
 def test_division_and_tournament_reject_inconsistent_rounds() -> None:
     players = (
-        Player(P1, 1, PlayerDetails("Alice")),
-        Player(P2, 2, PlayerDetails("Bob")),
+        Player(P1, 1, confirmed_player("Alice")),
+        Player(P2, 2, confirmed_player("Bob")),
     )
 
     with pytest.raises(InvalidValueError, match="consecutively"):
@@ -536,7 +536,7 @@ def test_division_and_tournament_reject_inconsistent_rounds() -> None:
             divisions=(Division(DIV_A, "Open", players, rounds=two_rounds),),
         )
 
-    withdrawn = (Player(P1, 1, PlayerDetails("Alice"), PlayerStatus.WITHDRAWN),)
+    withdrawn = (Player(P1, 1, confirmed_player("Alice"), PlayerStatus.WITHDRAWN),)
     draft = Round(1, boards=(Board(1, (P1, P2)),))
     with pytest.raises(PlayerNotActiveError):
         Tournament(
@@ -548,7 +548,7 @@ def test_division_and_tournament_reject_inconsistent_rounds() -> None:
                 Division(
                     DIV_A,
                     "Open",
-                    (withdrawn[0], Player(P2, 2, PlayerDetails("Bob"))),
+                    (withdrawn[0], Player(P2, 2, confirmed_player("Bob"))),
                     rounds=(draft,),
                 ),
             ),
@@ -567,8 +567,8 @@ def test_division_and_tournament_reject_inconsistent_rounds() -> None:
                     "Open",
                     (
                         withdrawn[0],
-                        Player(P2, 2, PlayerDetails("Bob")),
-                        Player(P3, 3, PlayerDetails("Cara")),
+                        Player(P2, 2, confirmed_player("Bob")),
+                        Player(P3, 3, confirmed_player("Cara")),
                     ),
                     rounds=(unresolved,),
                 ),

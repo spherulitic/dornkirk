@@ -37,6 +37,8 @@ from dornkirk.application.proposals import (
     ProposalGroupPreview,
     ProposalPreview,
 )
+from dornkirk.application.protocols import Clock
+from dornkirk.application.registration import PlayerDirectory
 from dornkirk.application.schemas import JsonObject, JsonValue
 from dornkirk.application.service import TournamentService
 from dornkirk.assistant.bounding import BoundedJson, BoundsConfig, bound_json
@@ -101,10 +103,16 @@ Grounding and safety rules:
   resolve_player, list_division_candidates, and list_player_candidates. If a reference is
   ambiguous or not found, ask the user a clarification using the returned candidates; do
   not guess and do not create proposals for unresolved references.
-- You cannot confirm, execute, or apply changes. Never call or claim a confirmation or
-  execution. propose_* tools create pending proposals only; report them as pending and
-  state that external operator confirmation is required. Never claim an operation
-  succeeded or was recorded until an external confirmation result says so.
+- You cannot confirm, execute, or apply general mutations. Never call or claim a
+  confirmation or execution for propose_* tools. propose_* tools create pending proposals
+  only; report them as pending and state that external operator confirmation is required.
+  The two setup workflows add_player_with_wespa and verify_player_with_wespa execute
+  immediately and return completed results; use add_player_with_wespa for roster additions
+  (never propose_add_player) and verify_player_with_wespa to check an existing unverified
+  player. When either workflow reports an unverified player, explain that the player was
+  added but the tournament cannot start until the player is verified or explicitly
+  confirmed new/unrated. Never claim a general proposal succeeded until an external
+  confirmation result says so.
 - For multiple independent changes in one request, emit all relevant propose_* tool calls
   together in the same assistant turn so they can be composed into one sequential pending
   group. Do not split them into conflicting same-board claims.
@@ -873,6 +881,8 @@ class AssistantSession:
         session_bounds: SessionBounds | None = None,
         model: str | None = None,
         monotonic: Callable[[], float] | None = None,
+        wespa_directory: PlayerDirectory | None = None,
+        clock: Clock | None = None,
     ) -> None:
         if context.source is not ChangeSource.ASSISTANT:
             raise ValueError(
@@ -887,6 +897,9 @@ class AssistantSession:
         self._runtime = ToolRuntime(
             client,
             context,
+            service=service,
+            wespa_directory=wespa_directory,
+            clock=clock,
             catalog=catalog,
             bounds=self._bounds,
         )

@@ -5,6 +5,7 @@ Usage:
 """
 
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 from dornkirk.application import (
@@ -13,8 +14,40 @@ from dornkirk.application import (
     RequestContext,
     TournamentService,
 )
-from dornkirk.domain import PlayerDetails, RulesetRef
+from dornkirk.domain import (
+    PlayerDetails,
+    RulesetRef,
+    WespaValidation,
+    WespaValidationStatus,
+)
 from dornkirk.storage import SqliteTournamentRepository, TournamentStorageError
+
+
+def _demo_player(
+    name: str,
+    wespa_id: str | None = None,
+    rating: int | None = None,
+    country: str | None = None,
+) -> PlayerDetails:
+    """Offline example players are pre-validated demo data."""
+
+    if wespa_id is None:
+        validation = WespaValidation(status=WespaValidationStatus.CONFIRMED_NEW)
+    else:
+        validation = WespaValidation(
+            status=WespaValidationStatus.VERIFIED,
+            source_url=f"https://wespa-api.example/v2/player/{wespa_id}",
+            retrieved_at=datetime(2026, 1, 1, tzinfo=UTC),
+            snapshot_digest="0" * 64,
+        )
+    return PlayerDetails(
+        name=name,
+        wespa_id=wespa_id,
+        rating=rating,
+        country=country,
+        wespa_validation=validation,
+    )
+
 
 HUMAN = RequestContext(Actor("local-director", "Local Tournament Director"), ChangeSource.HUMAN)
 
@@ -33,12 +66,12 @@ def build_example(path: Path) -> int:
         division_id = tournament.divisions[0].id
         tournament = service.add_player(
             division_id,
-            PlayerDetails("Alice Example", "W1001", 1750, "USA"),
+            _demo_player("Alice Example", "W1001", 1750, "USA"),
             context=HUMAN,
         )
         tournament = service.add_player(
             division_id,
-            PlayerDetails("Bob Example", "W1002", 1680, "CAN"),
+            _demo_player("Bob Example", "W1002", 1680, "CAN"),
             context=HUMAN,
         )
         started = service.start_tournament(context=HUMAN)

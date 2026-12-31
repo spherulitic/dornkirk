@@ -52,12 +52,12 @@ from dornkirk.application import (
 from dornkirk.domain import (
     Board,
     DivisionId,
-    PlayerDetails,
     PlayerId,
     RulesetRef,
     Tournament,
     TournamentId,
 )
+from tests.support import confirmed_player
 
 NOW = datetime(2026, 4, 1, 9, 0, tzinfo=UTC)
 RULESET = RulesetRef("wespa", "0.1")
@@ -156,7 +156,7 @@ def _populated(
     tournament = service.add_division("Open", context=HUMAN)
     division_id = tournament.divisions[0].id
     for name in players:
-        tournament = service.add_player(division_id, PlayerDetails(name), context=HUMAN)
+        tournament = service.add_player(division_id, confirmed_player(name), context=HUMAN)
     player_ids = tuple(player.id for player in tournament.divisions[0].players)
     return tournament, division_id, player_ids
 
@@ -419,11 +419,11 @@ def test_generated_ids_are_allocated_once_and_reused_on_group_execute() -> None:
             OperationRequest("add_division", AddDivisionInput("Open")),
             OperationRequest(
                 "add_player",
-                AddPlayerInput(division_id=existing_division, details=PlayerDetails("Alice")),
+                AddPlayerInput(division_id=existing_division, details=confirmed_player("Alice")),
             ),
             OperationRequest(
                 "add_player",
-                AddPlayerInput(division_id=existing_division, details=PlayerDetails("Bob")),
+                AddPlayerInput(division_id=existing_division, details=confirmed_player("Bob")),
             ),
         ],
         context=HUMAN,
@@ -694,7 +694,7 @@ def test_group_confirmation_policy_none_and_confirm_handlers() -> None:
                 "add_player",
                 AddPlayerInput(
                     division_id=confirm_division,
-                    details=PlayerDetails("Erin"),
+                    details=confirmed_player("Erin"),
                 ),
             ),
             OperationRequest("start_tournament", StartTournamentInput()),
@@ -860,7 +860,7 @@ def test_group_stale_items_are_rejected_without_writes_clock_or_replanning() -> 
             OperationRequest("add_division", AddDivisionInput("Premier")),
             OperationRequest(
                 "add_player",
-                AddPlayerInput(division_id=division_id, details=PlayerDetails("Erin")),
+                AddPlayerInput(division_id=division_id, details=confirmed_player("Erin")),
             ),
         ],
         context=HUMAN,
@@ -924,7 +924,7 @@ def test_partial_group_execution_and_fresh_remaining_item_retry(
             OperationRequest("add_division", AddDivisionInput("Premier")),
             OperationRequest(
                 "add_player",
-                AddPlayerInput(division_id=division_id, details=PlayerDetails("Erin")),
+                AddPlayerInput(division_id=division_id, details=confirmed_player("Erin")),
             ),
         ],
         context=HUMAN,
@@ -1204,7 +1204,7 @@ def test_confirm_group_after_state_change_requires_handler_then_reports_stale_it
     client = ProposalClient(service, proposal_id_factory=FixedProposalIds())
     group = client.create_group(
         [
-            OperationRequest("add_player", AddPlayerInput(division_id, PlayerDetails("Erin"))),
+            OperationRequest("add_player", AddPlayerInput(division_id, confirmed_player("Erin"))),
             OperationRequest("start_tournament", StartTournamentInput()),
         ],
         context=HUMAN,

@@ -24,6 +24,11 @@ from dornkirk.application import (
     RequestContext,
     TournamentService,
 )
+from dornkirk.application.protocols import Clock
+from dornkirk.application.registration import (
+    PlayerDirectory,
+    build_default_wespa_directory,
+)
 from dornkirk.assistant import (
     AssistantSession,
     AssistantTurnResult,
@@ -99,6 +104,8 @@ class AssistantSessionGateway:
         session_bounds: SessionBounds | None = None,
         provider_label: str | None = None,
         unavailable_reason: str | None = None,
+        wespa_directory: PlayerDirectory | None = None,
+        clock: Clock | None = None,
     ) -> None:
         if provider is not None and provider_factory is not None:
             raise ValueError("provide either provider or provider_factory, not both")
@@ -108,6 +115,8 @@ class AssistantSessionGateway:
         self._session_factory = session_factory
         self._model = model
         self._bounds = bounds
+        self._wespa_directory = wespa_directory
+        self._clock = clock
         self._session_bounds = session_bounds
         self._provider_label = provider_label
         self._provider_factory = provider_factory
@@ -184,6 +193,8 @@ class AssistantSessionGateway:
                     model=self._model,
                     bounds=self._bounds,
                     session_bounds=self._session_bounds,
+                    wespa_directory=self._wespa_directory,
+                    clock=self._clock,
                 )
             else:
                 session = self._session_factory(
@@ -391,6 +402,8 @@ def build_default_assistant_gateway(
     environ: Mapping[str, str] | None = None,
     *,
     provider: Provider | None = None,
+    wespa_directory: PlayerDirectory | None = None,
+    clock: Clock | None = None,
 ) -> AssistantSessionGateway:
     """Build the default launcher gateway (BYOK when configured, else disconnected).
 
@@ -400,19 +413,35 @@ def build_default_assistant_gateway(
     """
 
     if provider is not None:
-        return AssistantSessionGateway(provider=provider)
+        return AssistantSessionGateway(
+            provider=provider,
+            wespa_directory=wespa_directory,
+            clock=clock,
+        )
+    if wespa_directory is None:
+        wespa_directory = build_default_wespa_directory()
     try:
         config = load_openai_compatible_config(environ)
         hosted_provider = OpenAICompatibleProvider(config)
     except ProviderError as exc:
-        return AssistantSessionGateway(unavailable_reason=str(exc))
+        return AssistantSessionGateway(
+            unavailable_reason=str(exc),
+            wespa_directory=wespa_directory,
+            clock=clock,
+        )
     except Exception as exc:
-        return AssistantSessionGateway(unavailable_reason=_provider_error_text(exc))
+        return AssistantSessionGateway(
+            unavailable_reason=_provider_error_text(exc),
+            wespa_directory=wespa_directory,
+            clock=clock,
+        )
     label = hosted_provider.public_metadata().get("provider", "openai_compatible")
     return AssistantSessionGateway(
         provider=hosted_provider,
         model=config.model,
         provider_label=label,
+        wespa_directory=wespa_directory,
+        clock=clock,
     )
 
 

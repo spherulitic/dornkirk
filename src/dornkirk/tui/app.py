@@ -2056,14 +2056,20 @@ def run_tui(
     independent gateway/status object instead.
     """
 
+    from dornkirk.application.registration import build_default_wespa_directory
+
+    wespa_directory = build_default_wespa_directory()
     gateway: AssistantStatus
     if assistant is not None:
         gateway = assistant
     else:
         from dornkirk.tui.assistant import build_default_assistant_gateway
 
-        gateway = build_default_assistant_gateway()
-    session = TournamentSession(assistant=gateway)
+        gateway = build_default_assistant_gateway(wespa_directory=wespa_directory)
+    session = TournamentSession(
+        assistant=gateway,
+        wespa_directory=wespa_directory,
+    )
     app = DornkirkTuiApp(
         session=session,
         startup_path=path,

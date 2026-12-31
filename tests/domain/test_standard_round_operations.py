@@ -11,7 +11,6 @@ from dornkirk.domain import (
     DuplicateError,
     InvalidValueError,
     Player,
-    PlayerDetails,
     PlayerId,
     PlayerNotActiveError,
     PlayerStatus,
@@ -28,6 +27,7 @@ from dornkirk.domain import (
     TournamentNotInProgressError,
     TournamentStatus,
 )
+from tests.support import confirmed_player
 
 TOURNAMENT_ID = TournamentId(UUID(int=1))
 DIV_A = DivisionId(UUID(int=2))
@@ -58,7 +58,7 @@ def _started_tournament(count: int = 4, *, planned_rounds: int = 2) -> Tournamen
             DIV_A,
             PLAYERS[index],
             index + 1,
-            PlayerDetails(f"Player {index + 1}"),
+            confirmed_player(f"Player {index + 1}"),
         )
     return tournament.start()
 
@@ -344,10 +344,10 @@ def test_completion_guard_names_every_incomplete_division() -> None:
     tournament = _new_tournament(planned_rounds=1)
     tournament = tournament.add_division(DIV_A, "Open")
     tournament = tournament.add_division(DIV_B, "Intermediate")
-    tournament = tournament.add_player(DIV_A, P1, 1, PlayerDetails("Alice"))
-    tournament = tournament.add_player(DIV_A, P2, 2, PlayerDetails("Bob"))
-    tournament = tournament.add_player(DIV_B, P3, 1, PlayerDetails("Cara"))
-    tournament = tournament.add_player(DIV_B, P4, 2, PlayerDetails("Dana"))
+    tournament = tournament.add_player(DIV_A, P1, 1, confirmed_player("Alice"))
+    tournament = tournament.add_player(DIV_A, P2, 2, confirmed_player("Bob"))
+    tournament = tournament.add_player(DIV_B, P3, 1, confirmed_player("Cara"))
+    tournament = tournament.add_player(DIV_B, P4, 2, confirmed_player("Dana"))
     started = tournament.start()
 
     with pytest.raises(TournamentNotCompletableError) as exc_info:

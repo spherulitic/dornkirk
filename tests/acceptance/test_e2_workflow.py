@@ -25,7 +25,6 @@ from dornkirk.domain import (
     GameOutcome,
     InvalidTransitionError,
     Player,
-    PlayerDetails,
     PlayerId,
     PlayerStatus,
     Round,
@@ -42,6 +41,7 @@ from dornkirk.domain import (
 )
 from dornkirk.rules import DivisionStandings, StandingsRow, calculate_standings
 from dornkirk.storage import SqliteTournamentRepository
+from tests.support import confirmed_player
 
 NOW = datetime(2026, 2, 14, 9, 0, tzinfo=UTC)
 HUMAN = RequestContext(Actor("local-director", "Local Tournament Director"), ChangeSource.HUMAN)
@@ -169,12 +169,12 @@ def test_e2_headless_tournament_workflow_survives_copy_and_reopen(tmp_path: Path
         intermediate_id = _division_named(tournament, "Intermediate").id
         for name in ("Alice", "Bob", "Cara", "Dan", "Eve"):
             tournament = service.add_player(
-                open_id, PlayerDetails(f"{name} Example"), context=HUMAN
+                open_id, confirmed_player(f"{name} Example"), context=HUMAN
             )
         for name in ("Frank", "Gina", "Hana", "Ivan", "Jo", "Kai"):
             tournament = service.add_player(
                 intermediate_id,
-                PlayerDetails(f"{name} Example"),
+                confirmed_player(f"{name} Example"),
                 context=HUMAN,
             )
         started = service.start_tournament(context=HUMAN)

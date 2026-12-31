@@ -163,6 +163,9 @@ def _prepare_tournament(path: Path) -> Tournament:
             context=HUMAN,
         )
         client.execute(prepare.proposal_id)
+        for division in service.get_tournament().divisions:
+            for player in division.players:
+                service.mark_player_new_unrated(player.id, context=HUMAN)
         service.start_tournament(context=HUMAN)
         tournament = service.get_tournament()
         division = _division(tournament)

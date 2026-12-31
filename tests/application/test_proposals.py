@@ -45,13 +45,13 @@ from dornkirk.application import (
 from dornkirk.domain import (
     DivisionId,
     DuplicateError,
-    PlayerDetails,
     PlayerId,
     RoundNotFoundError,
     RulesetRef,
     Tournament,
     TournamentId,
 )
+from tests.support import confirmed_player
 
 NOW = datetime(2026, 4, 1, 9, 0, tzinfo=UTC)
 RULESET = RulesetRef("wespa", "0.1")
@@ -147,7 +147,7 @@ def _populated(service: TournamentService) -> tuple[Tournament, DivisionId, tupl
     tournament = service.add_division("Open", context=HUMAN)
     division_id = tournament.divisions[0].id
     for name in ("Alice", "Bob", "Cara", "Dan"):
-        tournament = service.add_player(division_id, PlayerDetails(name), context=HUMAN)
+        tournament = service.add_player(division_id, confirmed_player(name), context=HUMAN)
     player_ids = tuple(player.id for player in tournament.divisions[0].players)
     return tournament, division_id, player_ids
 
@@ -484,7 +484,7 @@ def test_unknown_query_and_invalid_proposals_preserve_distinct_typed_errors() ->
             "add_player",
             AddPlayerInput(
                 division_id=division_id,
-                details=PlayerDetails("Number One Again"),
+                details=confirmed_player("Number One Again"),
                 display_number=1,
             ),
             context=HUMAN,
@@ -573,8 +573,8 @@ def test_reference_errors_remain_distinct_from_proposal_errors() -> None:
     tournament = service.add_division("Intermediate", context=HUMAN)
     open_id = tournament.divisions[0].id
     intermediate_id = tournament.divisions[1].id
-    service.add_player(open_id, PlayerDetails("Alex"), context=HUMAN)
-    tournament = service.add_player(intermediate_id, PlayerDetails("Alex"), context=HUMAN)
+    service.add_player(open_id, confirmed_player("Alex"), context=HUMAN)
+    tournament = service.add_player(intermediate_id, confirmed_player("Alex"), context=HUMAN)
 
     with pytest.raises(AmbiguousReferenceError):
         resolve_player(tournament, name="Alex")

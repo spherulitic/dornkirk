@@ -52,13 +52,13 @@ from dornkirk.domain import (
     Board,
     DivisionId,
     DuplicateError,
-    PlayerDetails,
     PlayerId,
     RulesetRef,
     Tournament,
     TournamentId,
 )
 from dornkirk.storage import SqliteTournamentRepository
+from tests.support import confirmed_player
 
 NOW = datetime(2026, 5, 2, 9, 15, tzinfo=UTC)
 WESPA_0_1 = RulesetRef("wespa", "0.1")
@@ -204,13 +204,13 @@ def test_e6_headless_proposal_workflow_persists_attribution_and_idempotency(tmp_
 
         assistant_proposal, _, _ = routine(
             "add_player",
-            AddPlayerInput(division_id=intermediate_id, details=PlayerDetails("Alex")),
+            AddPlayerInput(division_id=intermediate_id, details=confirmed_player("Alex")),
             context=ASSISTANT,
         )
         for name in ("Alex", "Bob", "Cara", "Dan"):
             routine(
                 "add_player",
-                AddPlayerInput(division_id=open_id, details=PlayerDetails(name)),
+                AddPlayerInput(division_id=open_id, details=confirmed_player(name)),
             )
 
         # A direct service call remains unchanged and records no proposal identity.
@@ -240,7 +240,7 @@ def test_e6_headless_proposal_workflow_persists_attribution_and_idempotency(tmp_
                 "add_player",
                 AddPlayerInput(
                     division_id=open_id,
-                    details=PlayerDetails("Duplicate Number"),
+                    details=confirmed_player("Duplicate Number"),
                     display_number=1,
                 ),
                 context=HUMAN,

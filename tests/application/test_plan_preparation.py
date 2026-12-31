@@ -26,7 +26,6 @@ from dornkirk.domain import (
     DivisionId,
     DivisionPairingSchedule,
     InvalidValueError,
-    PlayerDetails,
     PlayerId,
     PreparedPlan,
     RoundPairingPolicy,
@@ -60,6 +59,7 @@ from dornkirk.tournament_plan import (
 )
 from dornkirk.tournament_plan import PlayerDetails as PlanPlayerDetails
 from dornkirk.tournament_plan import RulesetRef as PlanRulesetRef
+from tests.support import confirmed_player
 
 
 def _make_player(
@@ -501,8 +501,8 @@ def test_get_tournament_plan_for_manual_tournament_is_explicit_and_not_exportabl
     )
     service.add_division("Open", context=HUMAN)
     division_id = service.get_tournament().divisions[0].id
-    service.add_player(division_id, PlayerDetails("Alice"), context=HUMAN)
-    service.add_player(division_id, PlayerDetails("Bob"), context=HUMAN)
+    service.add_player(division_id, confirmed_player("Alice"), context=HUMAN)
+    service.add_player(division_id, confirmed_player("Bob"), context=HUMAN)
     history = service.audit_history()
     clock_before = clock.calls
 
@@ -564,11 +564,13 @@ def test_effective_plan_reflects_setup_adjustments_and_preserves_provenance() ->
     service.reconfigure_tournament(name="Autumn Open", context=HUMAN)
     service.rename_division(open_division.id, "Premier", context=HUMAN)
     service.reorder_divisions((intermediate_division.id, open_division.id), context=HUMAN)
-    service.update_player(alice_id, PlayerDetails("Alice Smith", "W1", 1850, "USA"), context=HUMAN)
+    service.update_player(
+        alice_id, confirmed_player("Alice Smith", "W1", 1850, "USA"), context=HUMAN
+    )
     service.move_player(bob_id, intermediate_division.id, context=HUMAN)
     service.add_player(
         open_division.id,
-        PlayerDetails("Erin"),
+        confirmed_player("Erin"),
         context=HUMAN,
     )
     tournament = service.get_tournament()
@@ -637,7 +639,7 @@ def test_added_division_or_added_planned_round_surfaces_missing_schedule() -> No
 
     added = service.add_division("Novice", context=HUMAN)
     novice = added.divisions[-1]
-    service.add_player(novice.id, PlayerDetails("Extra"), context=HUMAN)
+    service.add_player(novice.id, confirmed_player("Extra"), context=HUMAN)
     view = service.get_tournament_plan()
     assert [entry.division_name for entry in view.missing_schedule] == ["Novice", "Novice"]
     assert [entry.round_number for entry in view.missing_schedule] == [1, 2]

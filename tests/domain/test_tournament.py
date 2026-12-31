@@ -11,7 +11,6 @@ from dornkirk.domain import (
     InvalidTransitionError,
     InvalidValueError,
     Player,
-    PlayerDetails,
     PlayerId,
     PlayerNotFoundError,
     PlayerStatus,
@@ -24,6 +23,7 @@ from dornkirk.domain import (
     TournamentNotReadyError,
     TournamentStatus,
 )
+from tests.support import confirmed_player
 
 TOURNAMENT_ID = TournamentId(UUID(int=1))
 DIV_A = DivisionId(UUID(int=2))
@@ -50,9 +50,9 @@ def _setup_tournament() -> Tournament:
     tournament = _new_tournament()
     tournament = tournament.add_division(DIV_A, "Open")
     tournament = tournament.add_division(DIV_B, "Intermediate")
-    tournament = tournament.add_player(DIV_A, P1, 1, PlayerDetails("Alice", "W1", 1800, "USA"))
-    tournament = tournament.add_player(DIV_A, P2, 3, PlayerDetails("Bob", "W2", 1700))
-    tournament = tournament.add_player(DIV_B, P3, 1, PlayerDetails("Cara"))
+    tournament = tournament.add_player(DIV_A, P1, 1, confirmed_player("Alice", "W1", 1800, "USA"))
+    tournament = tournament.add_player(DIV_A, P2, 3, confirmed_player("Bob", "W2", 1700))
+    tournament = tournament.add_player(DIV_B, P3, 1, confirmed_player("Cara"))
     return tournament
 
 
@@ -102,9 +102,9 @@ def _assert_setup_only_operations_refused(tournament: Tournament) -> None:
     with pytest.raises(TournamentNotInSetupError):
         tournament.reorder_divisions((DIV_B, DIV_A))
     with pytest.raises(TournamentNotInSetupError):
-        tournament.add_player(DIV_A, P4, 5, PlayerDetails("Dana"))
+        tournament.add_player(DIV_A, P4, 5, confirmed_player("Dana"))
     with pytest.raises(TournamentNotInSetupError):
-        tournament.update_player(P1, PlayerDetails("Alice Smith"))
+        tournament.update_player(P1, confirmed_player("Alice Smith"))
     with pytest.raises(TournamentNotInSetupError):
         tournament.move_player(P3, DIV_A, 5)
     with pytest.raises(TournamentNotInSetupError):
@@ -121,7 +121,7 @@ def test_setup_tournament_has_expected_roster_and_version() -> None:
     assert [division.id for division in tournament.divisions] == [DIV_A, DIV_B]
     assert _numbers(tournament, DIV_A) == [1, 3]
     assert _numbers(tournament, DIV_B) == [1]
-    assert _player(tournament, P1).details == PlayerDetails("Alice", "W1", 1800, "USA")
+    assert _player(tournament, P1).details == confirmed_player("Alice", "W1", 1800, "USA")
 
 
 def test_start_requires_at_least_one_division() -> None:
@@ -316,10 +316,10 @@ def test_remove_division_requires_an_empty_known_division() -> None:
 
 def test_add_player_sorts_roster_and_accepts_matching_numbers_across_divisions() -> None:
     tournament = _new_tournament().add_division(DIV_A, "Open")
-    tournament = tournament.add_player(DIV_A, P2, 3, PlayerDetails("Bob"))
-    tournament = tournament.add_player(DIV_A, P1, 1, PlayerDetails("Alice"))
+    tournament = tournament.add_player(DIV_A, P2, 3, confirmed_player("Bob"))
+    tournament = tournament.add_player(DIV_A, P1, 1, confirmed_player("Alice"))
     tournament = tournament.add_division(DIV_B, "Intermediate")
-    added = tournament.add_player(DIV_B, P3, 1, PlayerDetails("Cara"))
+    added = tournament.add_player(DIV_B, P3, 1, confirmed_player("Cara"))
 
     assert _numbers(added, DIV_A) == [1, 3]
     assert _numbers(added, DIV_B) == [1]
@@ -330,7 +330,7 @@ def test_add_player_rejects_duplicate_display_number_in_same_division() -> None:
     tournament = _setup_tournament()
 
     with pytest.raises(DuplicateError, match="Display number 1"):
-        tournament.add_player(DIV_A, P4, 1, PlayerDetails("Dana"))
+        tournament.add_player(DIV_A, P4, 1, confirmed_player("Dana"))
 
     assert _numbers(tournament, DIV_A) == [1, 3]
     assert tournament.state_version == 6
@@ -340,7 +340,7 @@ def test_add_player_rejects_duplicate_internal_id_across_divisions() -> None:
     tournament = _setup_tournament()
 
     with pytest.raises(DuplicateError, match="Player id"):
-        tournament.add_player(DIV_B, P1, 2, PlayerDetails("Another Alice"))
+        tournament.add_player(DIV_B, P1, 2, confirmed_player("Another Alice"))
 
     assert _numbers(tournament, DIV_B) == [1]
     assert tournament.state_version == 6
@@ -350,10 +350,10 @@ def test_add_player_rejects_duplicate_wespa_id_but_allows_missing_ids() -> None:
     tournament = _setup_tournament()
 
     with pytest.raises(DuplicateError, match="WESPA id 'W1'"):
-        tournament.add_player(DIV_B, P4, 2, PlayerDetails("Dana", wespa_id="W1"))
+        tournament.add_player(DIV_B, P4, 2, confirmed_player("Dana", wespa_id="W1"))
 
-    with_new_players = tournament.add_player(DIV_B, P4, 2, PlayerDetails("Dana")).add_player(
-        DIV_B, P5, 3, PlayerDetails("Eli")
+    with_new_players = tournament.add_player(DIV_B, P4, 2, confirmed_player("Dana")).add_player(
+        DIV_B, P5, 3, confirmed_player("Eli")
     )
     assert _numbers(with_new_players, DIV_B) == [1, 2, 3]
 
@@ -362,12 +362,12 @@ def test_add_player_requires_a_known_division() -> None:
     tournament = _setup_tournament()
 
     with pytest.raises(DivisionNotFoundError):
-        tournament.add_player(DIV_C, P4, 2, PlayerDetails("Dana"))
+        tournament.add_player(DIV_C, P4, 2, confirmed_player("Dana"))
 
 
 def test_update_player_preserves_identity_number_and_roster_order() -> None:
     tournament = _setup_tournament()
-    details = PlayerDetails("Alice Smith", "W1", 1850, "CAN")
+    details = confirmed_player("Alice Smith", "W1", 1850, "CAN")
 
     updated = tournament.update_player(P1, details)
 
@@ -379,7 +379,7 @@ def test_update_player_preserves_identity_number_and_roster_order() -> None:
     assert updated.state_version == tournament.state_version + 1
     assert _player(tournament, P1).details.name == "Alice"
 
-    cleared = tournament.update_player(P1, PlayerDetails("Alice"))
+    cleared = tournament.update_player(P1, confirmed_player("Alice"))
     assert _player(cleared, P1).details.wespa_id is None
     assert _player(cleared, P1).details.rating is None
     assert _player(cleared, P1).details.country is None
@@ -389,9 +389,9 @@ def test_update_player_rejects_duplicate_wespa_id_and_unknown_player() -> None:
     tournament = _setup_tournament()
 
     with pytest.raises(DuplicateError, match="WESPA id 'W2'"):
-        tournament.update_player(P1, PlayerDetails("Alice", wespa_id="W2"))
+        tournament.update_player(P1, confirmed_player("Alice", wespa_id="W2"))
     with pytest.raises(PlayerNotFoundError):
-        tournament.update_player(P4, PlayerDetails("Unknown"))
+        tournament.update_player(P4, confirmed_player("Unknown"))
 
     assert _player(tournament, P1).details.wespa_id == "W1"
     assert tournament.state_version == 6
@@ -453,7 +453,9 @@ def test_renumber_player_rejects_occupied_number_without_swapping() -> None:
 
 
 def test_remove_player_leaves_gaps_and_frees_number_and_wespa_id_for_setup() -> None:
-    tournament = _setup_tournament().add_player(DIV_A, P4, 5, PlayerDetails("Dana", wespa_id="W9"))
+    tournament = _setup_tournament().add_player(
+        DIV_A, P4, 5, confirmed_player("Dana", wespa_id="W9")
+    )
 
     removed = tournament.remove_player(P1)
 
@@ -462,7 +464,7 @@ def test_remove_player_leaves_gaps_and_frees_number_and_wespa_id_for_setup() -> 
     assert removed.state_version == tournament.state_version + 1
     assert _numbers(tournament, DIV_A) == [1, 3, 5]
 
-    reused = removed.add_player(DIV_A, P5, 1, PlayerDetails("New Alice", wespa_id="W1"))
+    reused = removed.add_player(DIV_A, P5, 1, confirmed_player("New Alice", wespa_id="W1"))
     assert _numbers(reused, DIV_A) == [1, 3, 5]
     assert _player(reused, P5).details.name == "New Alice"
     assert all(player.id != P1 for player in _division(reused, DIV_A).players)
@@ -480,7 +482,7 @@ def test_remove_player_rejects_unknown_player() -> None:
 def test_removing_last_player_blocks_start_but_remains_valid_during_setup() -> None:
     tournament = _new_tournament()
     tournament = tournament.add_division(DIV_A, "Open")
-    tournament = tournament.add_player(DIV_A, P1, 1, PlayerDetails("Alice"))
+    tournament = tournament.add_player(DIV_A, P1, 1, confirmed_player("Alice"))
 
     empty = tournament.remove_player(P1)
 
@@ -502,7 +504,7 @@ def test_successful_and_failed_transitions_leave_original_snapshots_untouched() 
 
     tournament.add_division(DIV_C, "Novice")
     with pytest.raises(DuplicateError):
-        tournament.add_player(DIV_A, P4, 1, PlayerDetails("Dana"))
+        tournament.add_player(DIV_A, P4, 1, confirmed_player("Dana"))
     with pytest.raises(InvalidValueError):
         tournament.reconfigure(planned_rounds=0)
 

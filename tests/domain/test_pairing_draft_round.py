@@ -8,7 +8,6 @@ from dornkirk.domain import (
     Board,
     DivisionId,
     PairingProvenance,
-    PlayerDetails,
     PlayerId,
     PlayerNotActiveError,
     Round,
@@ -21,6 +20,7 @@ from dornkirk.domain import (
     TournamentId,
     TournamentNotInProgressError,
 )
+from tests.support import confirmed_player
 
 RULESET = RulesetRef("wespa", "0.1")
 TOURNAMENT_ID = TournamentId(UUID(int=1))
@@ -50,7 +50,7 @@ def _setup_tournament() -> Tournament:
             DIVISION_ID,
             player_id,
             number,
-            PlayerDetails(f"Player {number}"),
+            confirmed_player(f"Player {number}"),
         )
     return tournament
 

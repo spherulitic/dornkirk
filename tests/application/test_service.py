@@ -22,7 +22,6 @@ from dornkirk.domain import (
     InvalidTransitionError,
     InvalidValueError,
     Player,
-    PlayerDetails,
     PlayerId,
     PlayerNotFoundError,
     PlayerStatus,
@@ -35,6 +34,7 @@ from dornkirk.domain import (
     TournamentNotReadyError,
     TournamentStatus,
 )
+from tests.support import confirmed_player
 
 NOW = datetime(2026, 1, 15, 9, 30, tzinfo=UTC)
 HUMAN = RequestContext(Actor("director", "Tournament Director"), ChangeSource.HUMAN)
@@ -113,19 +113,19 @@ def _populated_service() -> tuple[TournamentService, Tournament]:
     intermediate_id = _division_named(tournament, "Intermediate").id
     tournament = service.add_player(
         open_id,
-        PlayerDetails("Alice", "W1", 1800, "USA"),
+        confirmed_player("Alice", "W1", 1800, "USA"),
         display_number=1,
         context=HUMAN,
     )
     tournament = service.add_player(
         open_id,
-        PlayerDetails("Bob", "W2", 1700),
+        confirmed_player("Bob", "W2", 1700),
         display_number=3,
         context=HUMAN,
     )
     tournament = service.add_player(
         intermediate_id,
-        PlayerDetails("Cara"),
+        confirmed_player("Cara"),
         display_number=1,
         context=HUMAN,
     )
@@ -315,14 +315,14 @@ def test_auto_number_assigns_lowest_free_number_and_reuses_setup_gaps() -> None:
     tournament = service.add_division("Open", context=HUMAN)
     division_id = tournament.divisions[0].id
 
-    first = service.add_player(division_id, PlayerDetails("Alice"), context=HUMAN)
+    first = service.add_player(division_id, confirmed_player("Alice"), context=HUMAN)
     service.add_player(
         division_id,
-        PlayerDetails("Bob"),
+        confirmed_player("Bob"),
         display_number=3,
         context=HUMAN,
     )
-    third = service.add_player(division_id, PlayerDetails("Cara"), context=HUMAN)
+    third = service.add_player(division_id, confirmed_player("Cara"), context=HUMAN)
 
     assert _player_named(first, "Alice").display_number == 1
     assert _player_named(third, "Cara").display_number == 2
@@ -332,7 +332,7 @@ def test_auto_number_assigns_lowest_free_number_and_reuses_setup_gaps() -> None:
     removed = service.remove_player(alice_id, context=HUMAN)
     assert [player.display_number for player in removed.divisions[0].players] == [2, 3]
 
-    reused = service.add_player(division_id, PlayerDetails("Dana"), context=HUMAN)
+    reused = service.add_player(division_id, confirmed_player("Dana"), context=HUMAN)
     assert _player_named(reused, "Dana").display_number == 1
     assert service.audit_history()[-1].details_dict()["display_number"] == 1
 
@@ -344,9 +344,9 @@ def test_move_without_number_assigns_lowest_free_number_in_target_division() -> 
     tournament = service.add_division("Intermediate", context=HUMAN)
     open_id = tournament.divisions[0].id
     intermediate_id = tournament.divisions[1].id
-    service.add_player(open_id, PlayerDetails("Alice"), display_number=1, context=HUMAN)
-    service.add_player(intermediate_id, PlayerDetails("Bob"), display_number=1, context=HUMAN)
-    service.add_player(intermediate_id, PlayerDetails("Cara"), display_number=3, context=HUMAN)
+    service.add_player(open_id, confirmed_player("Alice"), display_number=1, context=HUMAN)
+    service.add_player(intermediate_id, confirmed_player("Bob"), display_number=1, context=HUMAN)
+    service.add_player(intermediate_id, confirmed_player("Cara"), display_number=3, context=HUMAN)
     alice_id = _player_named(service.get_tournament(), "Alice").id
 
     moved = service.move_player(alice_id, intermediate_id, context=HUMAN)
@@ -366,14 +366,14 @@ def test_auto_numbering_propagates_missing_object_errors_without_auditing() -> N
     _create(service)
     tournament = service.add_division("Open", context=HUMAN)
     open_id = tournament.divisions[0].id
-    tournament = service.add_player(open_id, PlayerDetails("Alice"), context=HUMAN)
+    tournament = service.add_player(open_id, confirmed_player("Alice"), context=HUMAN)
     alice_id = tournament.divisions[0].players[0].id
     unknown_division = DivisionId(UUID(int=9999))
     unknown_player = PlayerId(UUID(int=9999))
     history = service.audit_history()
 
     with pytest.raises(DivisionNotFoundError):
-        service.add_player(unknown_division, PlayerDetails("Bob"), context=HUMAN)
+        service.add_player(unknown_division, confirmed_player("Bob"), context=HUMAN)
     with pytest.raises(PlayerNotFoundError):
         service.move_player(unknown_player, open_id, context=HUMAN)
     with pytest.raises(DivisionNotFoundError):
@@ -430,7 +430,7 @@ def test_player_update_move_renumber_and_remove_audit_details() -> None:
 
     service.update_player(
         alice.id,
-        PlayerDetails("Alice Smith", "W1", 1850, "CAN"),
+        confirmed_player("Alice Smith", "W1", 1850, "CAN"),
         context=HUMAN,
     )
     service.move_player(bob.id, intermediate_id, display_number=2, context=HUMAN)
@@ -440,7 +440,7 @@ def test_player_update_move_renumber_and_remove_audit_details() -> None:
     assert [division.id for division in tournament.divisions] == [open_id, intermediate_id]
     assert [player.display_number for player in _division_named(tournament, "Open").players] == [1]
     assert [player.display_number for player in tournament.divisions[1].players] == [4]
-    assert _player_named(tournament, "Alice Smith").details == PlayerDetails(
+    assert _player_named(tournament, "Alice Smith").details == confirmed_player(
         "Alice Smith", "W1", 1850, "CAN"
     )
 
@@ -499,7 +499,7 @@ def test_completed_tournament_refuses_roster_changes_without_auditing() -> None:
     open_id = _division_named(completed, "Open").id
 
     with pytest.raises(TournamentNotInSetupError):
-        service.add_player(open_id, PlayerDetails("Dana"), context=HUMAN)
+        service.add_player(open_id, confirmed_player("Dana"), context=HUMAN)
 
     assert service.get_tournament() == completed
     assert service.audit_history() == history
@@ -522,12 +522,12 @@ def test_failed_operations_leave_state_version_and_audit_unchanged() -> None:
     with pytest.raises(DuplicateError):
         service.add_player(
             open_id,
-            PlayerDetails("Dana"),
+            confirmed_player("Dana"),
             display_number=1,
             context=HUMAN,
         )
     with pytest.raises(PlayerNotFoundError):
-        service.update_player(unknown_player, PlayerDetails("Unknown"), context=HUMAN)
+        service.update_player(unknown_player, confirmed_player("Unknown"), context=HUMAN)
     with pytest.raises(DuplicateError):
         service.renumber_player(bob.id, 1, context=HUMAN)
     with pytest.raises(InvalidTransitionError):

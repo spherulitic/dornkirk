@@ -24,7 +24,6 @@ from dornkirk.domain import (
     InvalidTransitionError,
     InvalidValueError,
     Player,
-    PlayerDetails,
     PlayerId,
     PlayerStatus,
     PlayerStatusError,
@@ -42,6 +41,7 @@ from dornkirk.domain import (
     TournamentStatus,
 )
 from dornkirk.rules import DivisionStandings, StandingsRow
+from tests.support import confirmed_player
 
 NOW = datetime(2026, 1, 15, 9, 30, tzinfo=UTC)
 HUMAN = RequestContext(Actor("director", "Tournament Director"), ChangeSource.HUMAN)
@@ -166,7 +166,7 @@ def _populated_setup(
     for name in players:
         tournament = service.add_player(
             division_id,
-            PlayerDetails(name),
+            confirmed_player(name),
             context=HUMAN,
         )
     return tournament, division_id

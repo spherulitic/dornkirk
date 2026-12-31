@@ -21,7 +21,6 @@ from dornkirk.domain import (
     InvalidTransitionError,
     InvalidValueError,
     Player,
-    PlayerDetails,
     PlayerId,
     Round,
     RoundNotFoundError,
@@ -39,6 +38,7 @@ from dornkirk.domain import (
     TournamentStatus,
 )
 from dornkirk.rules import DivisionStandings, StandingsRow, calculate_standings
+from tests.support import confirmed_player
 
 NOW = datetime(2026, 1, 15, 9, 30, tzinfo=UTC)
 HUMAN = RequestContext(Actor("director", "Tournament Director"), ChangeSource.HUMAN)
@@ -139,7 +139,7 @@ def _populated_started(
     for name in players:
         tournament = service.add_player(
             division_id,
-            PlayerDetails(name),
+            confirmed_player(name),
             context=HUMAN,
         )
     return service.start_tournament(context=HUMAN), division_id
@@ -187,8 +187,8 @@ def test_default_spreads_are_configured_at_creation_and_locked_after_start() -> 
 
     reconfigured = service.add_division("Open", context=HUMAN)
     open_id = reconfigured.divisions[0].id
-    service.add_player(open_id, PlayerDetails("Alice"), context=HUMAN)
-    service.add_player(open_id, PlayerDetails("Bob"), context=HUMAN)
+    service.add_player(open_id, confirmed_player("Alice"), context=HUMAN)
+    service.add_player(open_id, confirmed_player("Bob"), context=HUMAN)
     started = service.start_tournament(context=HUMAN)
 
     frozen = service.get_tournament()
@@ -512,9 +512,9 @@ def test_multi_division_round_lifecycle_results_corrections_and_standings() -> N
     open_id = _division_named(tournament, "Open").id
     intermediate_id = _division_named(tournament, "Intermediate").id
     for name in ("Alice", "Bob", "Cara", "Dan"):
-        tournament = service.add_player(open_id, PlayerDetails(name), context=HUMAN)
+        tournament = service.add_player(open_id, confirmed_player(name), context=HUMAN)
     for name in ("Eve", "Finn", "Gia"):
-        tournament = service.add_player(intermediate_id, PlayerDetails(name), context=HUMAN)
+        tournament = service.add_player(intermediate_id, confirmed_player(name), context=HUMAN)
     started = service.start_tournament(context=HUMAN)
     alice = _player_named(started, "Alice").id
     bob = _player_named(started, "Bob").id

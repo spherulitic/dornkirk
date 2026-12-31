@@ -20,6 +20,7 @@ class ToolKind(StrEnum):
     QUERY = "query"
     PROPOSAL = "proposal"
     REFERENCE = "reference"
+    WORKFLOW = "workflow"
 
 
 @dataclass(frozen=True, slots=True)

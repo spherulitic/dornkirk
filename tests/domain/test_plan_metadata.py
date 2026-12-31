@@ -14,7 +14,6 @@ from dornkirk.domain import (
     InvalidValueError,
     PairingProvenance,
     Player,
-    PlayerDetails,
     PlayerId,
     PreparedPlan,
     RoundPairingPolicy,
@@ -25,6 +24,7 @@ from dornkirk.domain import (
     TournamentId,
     TournamentStatus,
 )
+from tests.support import confirmed_player
 
 TOURNAMENT_ID = TournamentId(UUID(int=1))
 DIV_A = DivisionId(UUID(int=2))
@@ -67,19 +67,19 @@ def _prepared_tournament() -> Tournament:
         DIV_A,
         "Open",
         (
-            Player(P1, 1, PlayerDetails("Alice", "W1", 1800, "USA")),
-            Player(P2, 2, PlayerDetails("Bob", "W2", 1700, "GBR")),
-            Player(P3, 3, PlayerDetails("Cara", "W3")),
-            Player(P4, 4, PlayerDetails("Dan", "W4")),
+            Player(P1, 1, confirmed_player("Alice", "W1", 1800, "USA")),
+            Player(P2, 2, confirmed_player("Bob", "W2", 1700, "GBR")),
+            Player(P3, 3, confirmed_player("Cara", "W3")),
+            Player(P4, 4, confirmed_player("Dan", "W4")),
         ),
     )
     intermediate = Division(
         DIV_B,
         "Intermediate",
         (
-            Player(P5, 1, PlayerDetails("Eve", "W5")),
-            Player(P6, 2, PlayerDetails("Frank", "W6")),
-            Player(P7, 3, PlayerDetails("Gia", "W7")),
+            Player(P5, 1, confirmed_player("Eve", "W5")),
+            Player(P6, 2, confirmed_player("Frank", "W6")),
+            Player(P7, 3, confirmed_player("Gia", "W7")),
         ),
     )
     schedules = (
@@ -259,7 +259,7 @@ def test_removing_division_cleans_schedule_but_preserves_provenance() -> None:
         ruleset=RULESET,
         planned_rounds=2,
         divisions=(
-            Division(DIV_A, "Open", (Player(P1, 1, PlayerDetails("Alice")),)),
+            Division(DIV_A, "Open", (Player(P1, 1, confirmed_player("Alice")),)),
             Division(DIV_B, "Empty"),
         ),
         prepared_plan=_prepared_plan(),
@@ -294,8 +294,8 @@ def test_setup_operations_preserve_plan_provenance_and_schedule() -> None:
     tournament = tournament.reconfigure(name="Autumn Open", planned_rounds=2)
     tournament = tournament.rename_division(DIV_A, "Premier")
     tournament = tournament.reorder_divisions((DIV_B, DIV_A))
-    tournament = tournament.add_player(DIV_A, PlayerId(UUID(int=20)), 5, PlayerDetails("Erin"))
-    tournament = tournament.update_player(P1, PlayerDetails("Alice Smith"))
+    tournament = tournament.add_player(DIV_A, PlayerId(UUID(int=20)), 5, confirmed_player("Erin"))
+    tournament = tournament.update_player(P1, confirmed_player("Alice Smith"))
     tournament = tournament.move_player(P2, DIV_B, 4)
     tournament = tournament.renumber_player(P1, 6)
     tournament = tournament.remove_player(P3)
@@ -410,7 +410,7 @@ def test_granular_draft_operations_preserve_plan_metadata() -> None:
 
 
 def test_complete_and_reopen_preserve_plan_metadata() -> None:
-    player = Player(P1, 1, PlayerDetails("Alice"))
+    player = Player(P1, 1, confirmed_player("Alice"))
     tournament = Tournament(
         id=TOURNAMENT_ID,
         name="Single Player Open",

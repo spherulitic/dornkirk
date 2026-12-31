@@ -25,12 +25,12 @@ from dornkirk.application import (
 )
 from dornkirk.domain import (
     DivisionId,
-    PlayerDetails,
     PlayerId,
     RulesetRef,
     TournamentId,
 )
 from dornkirk.storage import SqliteTournamentRepository
+from tests.support import confirmed_player
 
 NOW = datetime(2026, 6, 1, 10, 30, tzinfo=UTC)
 RULESET = RulesetRef("wespa", "0.1")
@@ -174,14 +174,14 @@ def test_e7_1_sequential_group_sqlite_copy_reopen_and_audit_round_trip(
                     "add_player",
                     AddPlayerInput(
                         division_id=division_id,
-                        details=PlayerDetails("Alice Example"),
+                        details=confirmed_player("Alice Example"),
                     ),
                 ),
                 OperationRequest(
                     "add_player",
                     AddPlayerInput(
                         division_id=division_id,
-                        details=PlayerDetails("Bob Example"),
+                        details=confirmed_player("Bob Example"),
                     ),
                 ),
             ],

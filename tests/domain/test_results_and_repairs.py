@@ -10,7 +10,6 @@ from dornkirk.domain import (
     DivisionId,
     GameOutcome,
     InvalidValueError,
-    PlayerDetails,
     PlayerId,
     Round,
     RoundStateError,
@@ -22,6 +21,7 @@ from dornkirk.domain import (
     TournamentId,
     TournamentNotInProgressError,
 )
+from tests.support import confirmed_player
 
 TOURNAMENT_ID = TournamentId(UUID(int=1))
 DIV_A = DivisionId(UUID(int=2))
@@ -59,7 +59,7 @@ def _started_tournament(
             DIV_A,
             PLAYERS[index],
             index + 1,
-            PlayerDetails(f"Player {index + 1}"),
+            confirmed_player(f"Player {index + 1}"),
         )
     return tournament.start()
 

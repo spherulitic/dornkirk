@@ -1,10 +1,13 @@
 """Registry-derived assistant tool catalog and deterministic reference tools.
 
 Every registered E6 query becomes one read-only ``query_<operation>`` tool and
-every registered mutation becomes one ``propose_<operation>`` tool that creates a
-pending proposal only. There is deliberately no confirm/execute, raw SQL,
-filesystem, shell, or network tool. Tool names, ordering, descriptions, and input
-schemas are deterministic functions of the registry and shared schemas.
+most registered mutations become one ``propose_<operation>`` tool that creates a
+pending proposal only. The roster mutations ``add_player`` and
+``apply_wespa_player_record`` are hidden from the model and replaced by two
+immediate WESPA-first setup workflows. There is deliberately no general confirm/
+execute, raw SQL, filesystem, shell, or arbitrary network tool. Tool names,
+ordering, descriptions, and input schemas are deterministic functions of the
+registry and shared schemas.
 """
 
 from collections.abc import Iterator
@@ -19,12 +22,15 @@ from dornkirk.application.registry import (
 from dornkirk.application.schemas import input_schema, schema_for_type
 from dornkirk.assistant.errors import UnknownToolError
 from dornkirk.assistant.protocol import ToolDefinition, ToolKind
-from dornkirk.domain.ids import DivisionId
+from dornkirk.domain.ids import DivisionId, PlayerId
 
 RESOLVE_DIVISION_TOOL = "resolve_division"
 RESOLVE_PLAYER_TOOL = "resolve_player"
 LIST_DIVISION_CANDIDATES_TOOL = "list_division_candidates"
 LIST_PLAYER_CANDIDATES_TOOL = "list_player_candidates"
+ADD_PLAYER_WITH_WESPA_TOOL = "add_player_with_wespa"
+VERIFY_PLAYER_WITH_WESPA_TOOL = "verify_player_with_wespa"
+HIDDEN_PROPOSAL_OPERATIONS = frozenset({"add_player", "apply_wespa_player_record"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +60,26 @@ class ListPlayerCandidatesInput:
     """Arguments for the player candidate-listing tool."""
 
     division_id: DivisionId | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AddPlayerWithWespaInput:
+    """Arguments for the WESPA-first setup player registration workflow."""
+
+    division_id: DivisionId
+    name: str
+    wespa_id: str | None = None
+    rating: int | None = None
+    country: str | None = None
+    display_number: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class VerifyPlayerWithWespaInput:
+    """Arguments for verifying an existing setup-stage player against WESPA."""
+
+    player_id: PlayerId
+    wespa_id: str | None = None
 
 
 def query_tool_name(operation: str) -> str:
@@ -148,15 +174,47 @@ def _reference_tools() -> tuple[ToolDefinition, ...]:
     )
 
 
+def _workflow_tools() -> tuple[ToolDefinition, ...]:
+    return (
+        ToolDefinition(
+            name=ADD_PLAYER_WITH_WESPA_TOOL,
+            description=(
+                "Add one player during tournament setup. Resolve division_id first with "
+                "resolve_division. Looks up the player in the WESPA directory by explicit "
+                "wespa_id or by an exact name match, imports canonical verified details when "
+                "uniquely resolved, and otherwise adds the player as unverified (for example "
+                "during a WESPA outage) so verification is required before the tournament can "
+                "start. This setup addition executes immediately instead of creating a pending "
+                "proposal."
+            ),
+            input_schema=schema_for_type(AddPlayerWithWespaInput),
+            kind=ToolKind.WORKFLOW,
+        ),
+        ToolDefinition(
+            name=VERIFY_PLAYER_WITH_WESPA_TOOL,
+            description=(
+                "Verify an existing unverified player during tournament setup. Resolve "
+                "player_id first with resolve_player. Uses explicit wespa_id or searches the "
+                "player's current name, imports canonical details only for a unique exact "
+                "match, and otherwise changes nothing while returning candidates or the lookup "
+                "error. This setup verification executes immediately."
+            ),
+            input_schema=schema_for_type(VerifyPlayerWithWespaInput),
+            kind=ToolKind.WORKFLOW,
+        ),
+    )
+
+
 def generate_tools(registry: OperationRegistry = OPERATION_REGISTRY) -> tuple[ToolDefinition, ...]:
     """Generate the complete deterministic tool tuple from a registry."""
     generated: list[ToolDefinition] = []
     for entry in registry.entries:
         if entry.kind is OperationKind.QUERY:
             generated.append(_query_tool(entry))
-        else:
+        elif entry.name not in HIDDEN_PROPOSAL_OPERATIONS:
             generated.append(_proposal_tool(entry))
     generated.extend(_reference_tools())
+    generated.extend(_workflow_tools())
     return tuple(sorted(generated, key=lambda tool: tool.name))
 
 
@@ -210,6 +268,11 @@ class ToolCatalog:
     def reference_tools(self) -> tuple[ToolDefinition, ...]:
         """Deterministic reference-resolution tools in deterministic order."""
         return self.list_tools(ToolKind.REFERENCE)
+
+    @property
+    def workflow_tools(self) -> tuple[ToolDefinition, ...]:
+        """Immediate WESPA-first setup workflows in deterministic order."""
+        return self.list_tools(ToolKind.WORKFLOW)
 
     def __iter__(self) -> Iterator[ToolDefinition]:
         return iter(self.tools)

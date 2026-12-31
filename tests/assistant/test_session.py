@@ -41,7 +41,6 @@ from dornkirk.domain import (
     Board,
     BoardNotFoundError,
     DivisionId,
-    PlayerDetails,
     PlayerId,
 )
 from tests.assistant.helpers import (
@@ -54,6 +53,7 @@ from tests.assistant.helpers import (
     start_ready_tournament,
     tool_arguments,
 )
+from tests.support import confirmed_player
 
 NOW = datetime(2026, 7, 1, 9, 0, tzinfo=UTC)
 
@@ -68,12 +68,12 @@ def _started_round(
         intermediate_id = service.get_tournament().divisions[1].id
         service.add_player(
             intermediate_id,
-            PlayerDetails("Alice"),
+            confirmed_player("Alice"),
             context=HUMAN,
         )
         service.add_player(
             intermediate_id,
-            PlayerDetails("Bob"),
+            confirmed_player("Bob"),
             context=HUMAN,
         )
     division_id = service.get_tournament().divisions[0].id
@@ -279,8 +279,8 @@ def test_reference_resolution_is_deterministic_and_ambiguous_creates_no_proposal
     open_id = service.get_tournament().divisions[0].id
     service.add_division("Intermediate", context=HUMAN)
     intermediate_id = service.get_tournament().divisions[1].id
-    service.add_player(intermediate_id, PlayerDetails("Alice"), context=HUMAN)
-    service.add_player(intermediate_id, PlayerDetails("Bob"), context=HUMAN)
+    service.add_player(intermediate_id, confirmed_player("Alice"), context=HUMAN)
+    service.add_player(intermediate_id, confirmed_player("Bob"), context=HUMAN)
     snapshot = service.get_tournament()
     history_before = service.audit_history()
     clock_before = clock.calls
@@ -1182,7 +1182,7 @@ def test_domain_precondition_and_pairing_errors_surface_without_pending_work() -
     for index, name in enumerate(("Alice", "Bob", "Cara", "Dan"), start=1):
         service.add_player(
             division_id,
-            PlayerDetails(name, wespa_id=f"W{index}", rating=1800 - index * 10),
+            confirmed_player(name, wespa_id=f"W{index}", rating=1800 - index * 10),
             context=HUMAN,
         )
     start_ready_tournament(service)

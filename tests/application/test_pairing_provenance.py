@@ -20,7 +20,6 @@ from dornkirk.domain import (
     DivisionId,
     PairingProvenance,
     Player,
-    PlayerDetails,
     PlayerId,
     PlayerStatus,
     Round,
@@ -32,6 +31,7 @@ from dornkirk.domain import (
     TournamentId,
     TournamentStatus,
 )
+from tests.support import confirmed_player
 
 NOW = datetime(2026, 1, 15, 9, 30, tzinfo=UTC)
 HUMAN = RequestContext(Actor("director", "Tournament Director"), ChangeSource.HUMAN)
@@ -82,7 +82,7 @@ def _players() -> tuple[Player, ...]:
         Player(
             id=player_id,
             display_number=number,
-            details=PlayerDetails(f"Player {number}"),
+            details=confirmed_player(f"Player {number}"),
         )
         for number, player_id in enumerate(PLAYERS, start=1)
     )

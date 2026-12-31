@@ -37,7 +37,6 @@ from dornkirk.application.pairing import build_pairing_request
 from dornkirk.domain import (
     DivisionId,
     Player,
-    PlayerDetails,
     PlayerId,
     Round,
     RulesetRef,
@@ -52,6 +51,7 @@ from dornkirk.pairing import (
 )
 from dornkirk.pairing import QuartileOptions as PureQuartileOptions
 from dornkirk.storage import SqliteTournamentRepository
+from tests.support import confirmed_player
 
 NOW = datetime(2026, 3, 1, 9, 0, tzinfo=UTC)
 HUMAN = RequestContext(Actor("director", "Tournament Director"), ChangeSource.HUMAN)
@@ -111,7 +111,7 @@ def _started_tournament(
     for number in range(1, count + 1):
         tournament = service.add_player(
             division_id,
-            PlayerDetails(f"Player {number}", rating=2000 - number * 10),
+            confirmed_player(f"Player {number}", rating=2000 - number * 10),
             context=HUMAN,
         )
     tournament = service.start_tournament(context=HUMAN)
@@ -956,7 +956,7 @@ def test_quartile_continuation_refuses_added_removed_players_and_rating_drift() 
     extra_player = Player(
         id=PlayerId(UUID(int=99999)),
         display_number=12,
-        details=PlayerDetails("Late Addition", rating=100),
+        details=confirmed_player("Late Addition", rating=100),
     )
     added_tournament = _replace_round(
         replace(

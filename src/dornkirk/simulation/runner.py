@@ -54,6 +54,7 @@ from dornkirk.application import (
     GetTournamentPlanInput,
     InMemoryTournamentRepository,
     InvalidOperationInputError,
+    MarkPlayerNewUnratedInput,
     PairingError,
     PairRoundInput,
     PrepareTournamentInput,
@@ -1273,6 +1274,16 @@ class _RunSession:
             PrepareTournamentInput(plan=self.plan),
             phase=SimulationPhase.PREPARE,
         )
+        # Simulation rosters are synthetic test data, so explicitly confirm each
+        # placeholder player as new/unrated before exercising the real start gate.
+        prepared = self.service.get_tournament()
+        for prepared_division in prepared.divisions:
+            for prepared_player in prepared_division.players:
+                self._run_proposal(
+                    "mark_player_new_unrated",
+                    MarkPlayerNewUnratedInput(prepared_player.id),
+                    phase=SimulationPhase.TOURNAMENT_START,
+                )
         self._run_proposal(
             "start_tournament",
             StartTournamentInput(),

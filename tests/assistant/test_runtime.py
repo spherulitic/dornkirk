@@ -35,7 +35,6 @@ from dornkirk.assistant import (
 from dornkirk.domain import (
     Division,
     DivisionId,
-    PlayerDetails,
     RulesetRef,
     Tournament,
     TournamentId,
@@ -54,6 +53,7 @@ from tests.assistant.helpers import (
     tool_arguments,
 )
 from tests.plan.helpers import base_plan
+from tests.support import confirmed_player
 
 
 def _content(result: ToolExecutionResult) -> dict[str, Any]:
@@ -88,7 +88,7 @@ def test_catalog_and_runtime_expose_no_confirm_execute_or_raw_tools() -> None:
     runtime, _, _ = _runtime(service)
     names = runtime.catalog.names()
     assert names == default_tool_catalog().names()
-    assert len(names) == 48
+    assert len(names) == 49
     for name in names:
         lowered = name.lower()
         assert "confirm" not in lowered
@@ -276,12 +276,13 @@ def test_proposal_tool_domain_errors_preserve_structured_context_without_side_ef
     assert _content(missing)["error"]["category"] == "not_found"
 
     invalid = runtime.execute(
-        "propose_add_player", {"division_id": "bad", "details": {"name": "A"}}
+        "propose_move_player",
+        {"player_id": "bad", "target_division_id": "bad"},
     )
     assert not invalid.ok
     invalid_error = _content(invalid)["error"]
     assert invalid_error["category"] == "invalid_input"
-    assert invalid_error["field"] == "division_id"
+    assert invalid_error["field"] == "player_id"
 
     assert service.get_tournament() == snapshot
     assert service.audit_history() == history
@@ -367,12 +368,12 @@ def test_reference_tools_resolve_found_not_found_ambiguous_and_list_candidates()
     service.add_division("Intermediate", context=HUMAN)
     tournament = service.add_player(
         service.get_tournament().divisions[1].id,
-        PlayerDetails("Alice"),
+        confirmed_player("Alice"),
         context=HUMAN,
     )
     tournament = service.add_player(
         tournament.divisions[1].id,
-        PlayerDetails("Bob"),
+        confirmed_player("Bob"),
         context=HUMAN,
     )
     runtime, _, _ = _runtime(service)
@@ -568,7 +569,7 @@ def test_bounded_runtime_results_keep_full_results_handles_and_truncation_metada
         context=HUMAN,
     )
     division = long_service.add_division("Open", context=HUMAN).divisions[0]
-    long_service.add_player(division.id, PlayerDetails("B" * 500), context=HUMAN)
+    long_service.add_player(division.id, confirmed_player("B" * 500), context=HUMAN)
     long_runtime, _, _ = _runtime(
         long_service,
         bounds=BoundsConfig(max_chars=1000, max_items=100, max_depth=6, max_string_length=20),
