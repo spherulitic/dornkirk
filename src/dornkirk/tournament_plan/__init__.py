@@ -1,8 +1,14 @@
 """Pure tournament plan model, TOML/JSON format, grouping, and schedule resolution.
 
-This package has no storage, database, application-service, LLM, or UI
-dependency. Plans describe intended tournament setup and schedule defaults only;
-they never contain results, dummy-result settings, or simulation scripting.
+Supports the baseline strategies plus E5 ranked/Quartile schedules:
+``king_of_the_hill``, ``queen_of_the_hill``, ``swiss`` (hard repeat cap and
+optional fixed seed), and ``quartile`` (optional ``block_start_round`` and
+fixed seed), with optional per-entry ``as_of_round`` snapshot selection.
+Plans describe intended tournament setup and schedule defaults only; runtime
+pairing seeds are separate from plan seed fields and fixed plan seeds win only
+in simulation unless passed explicitly to ``pair_round``. This package has no
+storage, database, application-service, LLM, or UI dependency and never
+contains results, dummy-result settings, or simulation scripting.
 """
 
 from dornkirk.tournament_plan.errors import PlanError, PlanParseError, PlanValidationError

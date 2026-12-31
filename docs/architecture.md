@@ -18,8 +18,9 @@ behavior.
 - **Changes are explicit and attributable.** Every successful mutation records who or
   what requested it, which operation ran, and what changed.
 - **Rules and draws are reproducible.** The `wespa 0.1` profile is pure and versioned.
-  Accepted pairing draws retain their canonical input snapshot, ruleset identity, strategy
-  identifier/version, and optional seed as round provenance.
+  Accepted pairing draws retain their canonical input snapshot (including the explicit
+  `as_of_round` snapshot), ruleset identity, strategy identifier/version, optional seed as
+  round provenance, and the canonical decision trace in audit details.
 
 ## Package layout
 
@@ -27,28 +28,37 @@ behavior.
 |---|---|---|
 | `domain` | Implemented | Immutable tournament, division, player, round, board, and outcome models; typed identifiers, errors, roster and lifecycle rules, derived round status, event-day rules, repairs, conversions, withdrawals/re-entry, completion/reopen, and optional prepared-plan provenance and pairing-schedule value objects. No I/O. |
 | `tournament_plan` | Implemented | Self-contained pure versioned tournament-plan model, TOML/JSON parse and canonical serialization, grouping resolution, schedule resolution (including ranking/Swiss/Quartile strategy options, explicit per-round `as_of_round`, and Quartile block windows), deterministic TOML emission, and plan digests. Imports only the standard library and its own package. |
-| `application` | Implemented | Per-tournament setup, plan preparation, effective-plan derivation/export, round, pairing, result, correction, and event-day operations and queries; attribution and audit records; clock/ID protocols; repository contract with an in-memory implementation; operation/query registry, deterministic schemas, confirmation policy metadata, human-reference resolution helpers, pure mutation planning/preview, registry-backed dispatch, and the session-scoped proposal/confirmation client. Uses `rules` to answer standings queries, `pairing` to project, validate, and persist draft pairings, and `tournament_plan` to resolve and serialize plans. |
+| `application` | Implemented | Per-tournament setup, plan preparation, effective-plan derivation/export, round, pairing, result, correction, and event-day operations and queries; attribution and audit records; clock/ID protocols; repository contract with an in-memory implementation; operation/query registry, deterministic schemas, confirmation policy metadata, human-reference resolution helpers, pure mutation planning/preview, registry-backed dispatch, and the session-scoped proposal/confirmation client. Uses `rules` to answer standings queries, `pairing` to project as-of snapshots, validate, persist, and trace draft pairings, and `tournament_plan` to resolve and serialize plans; enforces Quartile three-round block continuity from persisted provenance. |
 | `rules` | Implemented | Pure, versioned scoring profiles and derived division standings. Imports only `domain`; no I/O. Currently registers `wespa 0.1`. |
 | `storage` | Implemented | One-file SQLite repository at schema version 4, transactional migrations, prepared-plan/schedule persistence (with optional schedule as-of metadata wrapped inside existing `options_json`), audit persistence, constraint enforcement, and optimistic version checks. |
-| `pairing` | Implemented | Self-contained pure pairing contracts, shared validation, canonical request/trace serialization, reusable ranking/orientation/bye helpers, baseline manual, seeded-random, and round-robin strategies, ranked King-of-the-Hill/Queen-of-the-Hill strategies, and regular WESPA Swiss with a hard repeat cap and structured trace. Imports only the standard library and its own package. |
-| `simulation` | Implemented | Deterministic test-only simulation lab: versioned scenarios, seed derivation, dummy/scripted results, runner over E6 proposals, invariant checks, deterministic run JSON/HTML artifacts, and batch mode with reproducible failure summaries. Uses only application operations and the real SQLite adapter through the runner; no model provider. |
-| `cli` | Implemented | Headless stdlib argparse entry point (`python -m dornkirk.cli`) for real `prepare`, isolated simulation `run`/`simulate`, and seed-list/range `batch` commands with clear output safety and exit codes. |
-| `reports` | Planned | Deterministic pairing sheets, standings, and printable or machine-readable artifacts (E9). Simple simulation inspection HTML exists in `simulation`, not final print-quality reporting. |
+| `pairing` | Implemented | Self-contained pure pairing contracts, shared validation, canonical request/trace serialization, reusable ranking/orientation/bye helpers, manual/seeded-random/round-robin baseline strategies, ranked King-of-the-Hill/Queen-of-the-Hill strategies, regular WESPA Swiss (score groups, hard repeat cap, promotion/float/fallback), and fixed-group three-round Quartile (8-15 shapes, canonical schedules/byes, block selection), all with structured trace events. Imports only the standard library and its own package; no storage, domain/rules/application, UI, or LLM dependency. |
+| `simulation` | Implemented | Deterministic test-only simulation lab: versioned scenarios, seed derivation, dummy/scripted results, runner over E6 proposals, E5 plan strategies/options/as-of/Quartile block seed handling, invariant checks including persisted schedule/as-of provenance, deterministic run JSON/HTML artifacts, and batch mode with reproducible failure summaries. Uses only application operations and the real SQLite adapter through the runner; no model provider. |
+| `cli` | Implemented | Headless stdlib argparse entry point (`python -m dornkirk.cli`) for real `prepare` (including E5 plan/options/as-of schedules without schema bump), isolated simulation `run`/`simulate`, and seed-list/range `batch` commands with clear output safety and exit codes. |
+| `reports` | Planned (reference-dependent E9) | Deterministic pairing sheets, standings, and printable or machine-readable artifacts/interchange (E9). Simple simulation inspection HTML exists in `simulation`, not final print-quality reporting. |
 | `assistant` | Implemented (E7.1-E7.4) | Provider-independent non-streaming provider/message/tool types, scripted/fake provider, registry-derived query/proposal tools plus deterministic reference tools, schema/type-driven JSON input decoding, bounded deterministic tool results with explicit truncation metadata/full handles, pending-proposal-only tool runtime, and the bounded memory-only `AssistantSession` turn loop with grounded query artifacts, deterministic clarification/candidate handling, same-board conflict withholding, multi-result E7.1 grouping, and structured turn errors. E7.4 adds a stdlib-only BYOK OpenAI-compatible/DeepSeek HTTP/JSON adapter with bounded retries/typed errors/credential redaction and a deterministic offline plus opt-in live evaluation harness/metrics. Pure core modules avoid network/UI/storage; only the explicit adapter module imports HTTP/env stdlib code and no provider SDK is required. |
 | `tui` | Implemented shell, conversation, score entry, pending review, artifacts (E8.1-E8.3) | Optional Textual front end (`python -m dornkirk.tui`, `dornkirk[tui]`) with an open/create launcher and keyboard-first shell. A UI-agnostic `TournamentSession` controller owns the public SQLite repository lifecycle, shared human/assistant `ProposalClient`, `TournamentService` queries/operations, fast human-attributed score/correction/no-show flows, conversation gateway/scope/history/artifact-open boundaries, and pending single/group review/confirm/reject; panes render roster, pairings, results, standings, score entry, a conversation pane with independent structured engine artifacts/clarifications/pending notifications, faithful pending previews, and external artifact opening through an injectable opener with explicit refresh/help/empty/stale/error/offline states. A provider-independent `tui/assistant.py` gateway adapter binds E7 `AssistantSession` with injectable providers/factories and default CLI BYOK env configuration; no direct SQLite/SQL or provider SDK exists in panes/widgets, Textual stays optional, and artifacts remain separate from TUI/tournament data paths. |
 
 The `pairing` package is self-contained. It uses its own frozen request/result types and
 diagnostics and has no dependency on the domain model, rules, storage, application layer,
-LLM, or user interface. The application layer translates current tournament state into a
-frozen `PairingRequest`, invokes the single `pair` dispatch entry point, independently
-validates the accepted `PairingResult` with the shared validator, and translates it back
-into domain boards and standalone byes. Baseline manual, seeded-random, and round-robin
-strategies plus King-of-the-Hill, Queen-of-the-Hill, regular WESPA Swiss, and fixed-group
-Quartile pairing are implemented in the pure pairing package. The application layer
-projects explicit as-of snapshots and enforces Quartile three-round block continuity from
-persisted provenance (fixed block-start snapshot/groups, atomic refusal of mismatches,
-roster drift, and unfinished-block restarts/switches), and no operation re-pairs players
-automatically after withdrawals, corrections, or other event-day changes.
+LLM, or user interface. The application layer translates tournament state plus the
+requested snapshot into a frozen `PairingRequest`, invokes the single `pair` dispatch
+entry point, independently validates the accepted `PairingResult` with the shared
+validator, and translates it back into domain boards and standalone byes. Manual,
+seeded-random, and round-robin baseline strategies plus King-of-the-Hill,
+Queen-of-the-Hill, regular WESPA Swiss, and fixed-group Quartile pairing are implemented
+in the pure pairing package (strategies version 1). The application layer projects
+explicit as-of snapshots (round 0 = pre-tournament rating seeding; positive rounds only
+through the named started/completed round) and enforces Quartile three-round block
+continuity from persisted provenance (fixed block-start snapshot/groups, atomic refusal
+of seed/as-of/options/roster/history/provenance mismatches, and unfinished-block
+restarts/switches). Pairing trace is persisted in `round.pair` audit details, and no
+operation re-pairs players automatically after withdrawals, corrections, or other
+event-day changes. Deliberate deviations from `tsh 3.340` (typed control plane instead of
+tsh command syntax, deferred round-robin variants, no `swiss_order`/`top_down_swiss`, no
+Chew, Fontes via explicit as-of only, no automatic repeat repair/increase, Quartile
+minimum 8/no silent regrouping, KOTH/QOTH ignoring repeats, provenance clearing on direct
+draft edits, and storage wrapper/no schema bump) are enumerated in
+[tournament_rules.md](../tournament_rules.md).
 
 ## Dependency direction
 
@@ -157,54 +167,88 @@ labels. When a caller omits a display number on add or move, the service chooses
 free positive number in the target division. Rounds and boards use division-local round
 numbers and round-local board numbers, with standalone outcomes keyed by round and player.
 
-### Pairing projection, validation, and provenance
+### Pairing projection, as-of snapshots, validation, and provenance (E3/E5)
 
-`pair_round(division_id, round_number, strategy, options, *, context, seed=None)` is the
-uniform public operation for existing draft rounds in an in-progress tournament. It
-refuses setup/completed tournaments, missing divisions or rounds, and started/completed
-rounds with existing typed errors, and it never creates a round. Manual, seeded-random, and
-round-robin pairings use the same call site. Application-facing `ManualOptions` and
-`ManualBoard` use domain `PlayerId` values and are translated to the pairing package's
-opaque string IDs at the boundary; `SeededRandomOptions`, `RoundRobinOptions`, `StrategyRef`,
-and the `MANUAL_STRATEGY` / `SEEDED_RANDOM_STRATEGY` / `ROUND_ROBIN_STRATEGY` constants are
-exported from `dornkirk.application`.
+`pair_round(division_id, round_number, strategy, options, *, context, seed=None,
+as_of_round=None)` is the uniform public operation for existing draft rounds in an
+in-progress tournament. It refuses setup/completed tournaments, missing divisions or
+rounds, and started/completed rounds with existing typed errors, and it never creates a
+round. Manual, seeded-random, round-robin, King-of-the-Hill, Queen-of-the-Hill, regular
+WESPA Swiss, and Quartile pairing all use the same call site. Application-facing
+`ManualOptions`/`ManualBoard` use domain `PlayerId` values and are translated to the
+pairing package's opaque string IDs at the boundary; the E5 strategy constants and typed
+options (`KingOfTheHillOptions`, `QueenOfTheHillOptions`, `SwissOptions`,
+`QuartileOptions`) are exported from `dornkirk.application` alongside the baseline ones.
 
-The request projection uses the current immutable tournament snapshot and ruleset identity
-and includes:
+The request projection uses the current immutable tournament snapshot, ruleset identity,
+and requested as-of snapshot, and includes:
 
 - division identity and target round number;
 - every division player with display number and `eligible=True` only when active
   (`withdrawn` players remain present with `eligible=False`);
-- standings from the tournament's registered rules profile (`wespa 0.1` today):
-  rank, half-point units, spread, games, wins/draws/losses, and bye/forfeit counts;
-- neutral history from started/completed rounds only: prior board opponents and explicit
-  first/second-player orientation counts. All draft rounds, including the target round and
-  any existing draft plan being replaced, are excluded from standings and history.
+- standings/history from the requested `as_of_round`: `0` means no results/history and
+  pre-tournament rating seeding (higher rating first, missing ratings last, equal ratings
+  sharing one rank resolved by the pairing seed); a positive as-of round must reference an
+  existing started/completed earlier round and includes only rounds at or before it.
+  Ranking strategies default omitted `as_of_round` to `round_number - 1` (round 1 → round
+  0); explicit `as_of_round = 0` on a later round ignores all results. Draft rounds,
+  including the target round and any existing draft plan being replaced, are always
+  excluded;
+- standings from the registered rules profile (`wespa 0.1` today): rank, half-point units,
+  spread, games, wins/draws/losses, bye/forfeit counts;
+- neutral history from included started/completed rounds: prior board opponents as a
+  multiset, explicit first/second-player orientation counts, and `last_round_opponent`
+  from the as-of round itself.
+
+KOTH/QOTH pair strictly by resolved ranked position (KOTH adjacent; QOTH blocks of four
+`1v3,2v4` with an even tail of two paired together), ignore repeat history completely,
+assign the bye first to the lowest-ranked eligible player among those with fewest byes
+(shared with all automatic strategies), and use the common orientation priority (fewer
+previous firsts, else more previous seconds, else seeded random). Swiss groups by points
+in half-point units (draws half, byes win-equivalent), processes groups in tsh default
+top/bottom order, promotes/floats/merges/falls back to the whole division before
+refusing, and enforces `allowed_repeats=n` as a hard maximum of `n+1` total meetings.
+Failures return structured `no_legal_draw` diagnostics with
+`suggested_action=increase_allowed_repeats` and never partially draw or auto-repair; a
+new explicit `pair_round` with a larger cap can replace/re-pair the draft. Fontes is
+regular Swiss projected from an explicit earlier `as_of_round`; regular and Fontes draws
+can coexist in one event/plan. Quartile requires at least 8 eligible players, constructs
+the documented serpentine groups/schedules/byes for 8-15 (and general `4k+r`) fields, and
+uses the application's persisted-provenance continuity check: continuation rounds require
+the block-start option and same seed, reuse the block-start snapshot/groups regardless of
+intervening results, and refuse atomically on missing/cleared/non-quartile prior
+provenance, seed/as-of/block mismatches, roster/player/history drift, active-block strategy
+switches/restarts, or out-of-block rounds. After three rounds a fresh block or strategy
+switch is allowed.
 
 The operation invokes the pairing package's `pair` dispatch, then independently validates
 the returned result with `validate_pairing` to defend against an invalid strategy result.
 An invalid request, unsupported strategy or version, option mismatch, missing/invalid seed,
-manual draw failure, or invalid result raises `PairingError` carrying structured
-`Diagnostic` records (stable `DiagnosticCode`, message, and context mapping). Nothing is
-persisted on failure: the draft plan, state version, provenance, and audit history remain
-unchanged.
+invalid as-of round, Quartile minimum/continuity failure, manual draw failure, or invalid
+result raises `PairingError` carrying structured `Diagnostic` records (stable
+`DiagnosticCode`, message, and context mapping). Nothing is persisted on failure: the
+draft plan, state version, provenance, and audit history remain unchanged.
 
 An accepted draw is translated back to domain `Board` entries in board order with explicit
 first-player orientation and to standalone `StandaloneOutcome(kind=bye)` entries using the
 tournament's configured `default_bye_spread`; the pairing module does not choose spreads.
 Ineligible/unpaired players are not added to the round. The plan and `PairingProvenance`
 (ruleset identity, strategy identifier/version, seed when supplied, and the exact canonical
-request text from `serialize_request`) are attached atomically by the domain
-`set_paired_draft_round` transition, producing one state-version increment and one
-`round.pair` audit entry. Audit details include strategy/ruleset identifiers and versions,
-the seed value or `None` when absent, and a deterministic SHA-256 digest of the canonical
-request snapshot; the snapshot itself lives only on `Round.pairing_provenance`.
+request text from `serialize_request`, including `as_of_round` and options) are attached
+atomically by the domain `set_paired_draft_round` transition, producing one state-version
+increment and one `round.pair` audit entry. Audit details include strategy/ruleset
+identifiers and versions, the seed value or `None` when absent, effective `as_of_round`,
+a deterministic SHA-256 digest of the canonical request snapshot, the canonical persisted
+`trace` JSON (ranking ties, bye choice, score groups, promotion/float/merge/fallback,
+repeat use, Quartile block/groups/schedules, boards, orientation), and Quartile
+`block_start_round`/`round_offset`; the snapshot itself lives on
+`Round.pairing_provenance`.
 
 A successful `pair_round` replaces any existing draft plan and provenance. Direct manual
-draft edits (whole-round replacement or granular board/standalone edits) clear provenance;
-starting rounds, recording results/corrections/repairs, withdrawals/reinstatement, and
-tournament lifecycle operations preserve it. The process is deterministic and reproducible
-for a given snapshot, strategy, options, and seed.
+draft edits (whole-round replacement or granular board/standalone edits, including manual
+bye reassignment) clear provenance; starting rounds, recording results/corrections/repairs,
+withdrawals/reinstatement, and tournament lifecycle operations preserve it. The process is
+deterministic and reproducible for a given snapshot, strategy, options, and seed.
 
 ### Tournament plan preparation, persistence, and effective view (E4.2)
 
@@ -219,7 +263,11 @@ optional explicit `as_of_round`. SQLite schema version 4 is unchanged: policies 
 as-of metadata are stored in the existing `pairing_schedule.options_json` column under a
 canonical `$dornkirk_schedule_policy` wrapper object, while policies without it keep the
 historical plain options-object representation, so existing files and schema-v3-to-v4
-migration data stay readable without migration. These
+migration data stay readable without migration. Plan schedule options may carry optional
+fixed `seed` values for seeded-random/KOTH/QOTH/Swiss/Quartile; runtime `pair_round`
+always receives a separate `seed` argument, and simulation translates plan seeds into it
+(using the block-start round to derive/reuse Quartile continuation seeds when unfixed).
+These
 entries are defaults for each division/round, not enforcement rules: runtime round-level
 or game-level overrides remain possible through explicit operations and audit, and actual
 pairing provenance is recorded per round. Both prepared provenance and schedule are
@@ -566,9 +614,8 @@ remain empty (stdlib only for the engine and assistant adapter).
 Assistant transcripts remain memory-only (`AssistantSession.history`, reset/session
 scoped; the TUI gateway also clears its memory-only turns on open/close/switch/reset); the
 tournament database schema stays version 4 with no transcript, credential, or evaluation
-tables. Out of scope/remaining future work: tournament-plan/simulation/CLI documentation
-and acceptance breadth for pairing (E5.5), final reports/interchange (E9), hosted/web front
-end, multi-user/server auth,
+tables. Out of scope/remaining future work: final reports/interchange (E9, the remaining
+reference-dependent epic), hosted/web front end, multi-user/server auth,
 streaming/local-model quality guarantees, retrieval over documents, and autonomous
 confirmation.
 
@@ -898,7 +945,10 @@ Schema version 4 contains:
 - `pairing_schedule`: per-division/per-round default strategy identifier/version and
   canonical JSON-object options keyed by `(division_id, round_number)`, with a
   `divisions(id) ON DELETE CASCADE` foreign key, positive-integer round check, non-empty
-  strategy checks, and JSON-object option checks;
+  strategy checks, and JSON-object option checks; E5 explicit `as_of_round` metadata is
+  wrapped inside this existing `options_json` column under the canonical
+  `$dornkirk_schedule_policy` object only when present (plain options JSON otherwise), so
+  schema v4 and all existing rows/migrations are unchanged;
 - `audit_entries` and `schema_migrations`.
 
 Foreign keys, uniqueness constraints, and triggers protect invariants: participants and
@@ -958,10 +1008,12 @@ history. A future multi-user service will be the single writer for a tournament 
   operations, audit records, versioning, failures, stale writes, round planning/results,
   corrections, repairs, make-ups, conversions, withdrawals/re-entry, completion guards, and
   reopen. Pairing integration tests verify request projection (standings/history/draft
-  exclusion/withdrawn eligibility), all baseline strategies through `pair_round`, manual
-  and strategy failure diagnostics, invalid result rejection, no-mutation failure atomicity,
-  replacement/default bye spread/provenance clearing and preservation, and typed lifecycle
-  refusals. Registry/schema/reference tests cover all 42 entries, deterministic JSON
+  exclusion/withdrawn eligibility), all baseline and E5 strategies through `pair_round`,
+  explicit as-of/round-0 snapshots, Swiss hard repeat caps/promotion/fallback/Fontes,
+  KOTH/QOTH ranked/byes/orientation/repeat ignorance, Quartile shapes/schedules/blocks and
+  atomic continuity refusals, trace persistence in audit details, manual/strategy failure
+  diagnostics, invalid result rejection, no-mutation failure atomicity, replacement/default
+  bye spread/provenance clearing and preservation, and typed lifecycle refusals. Registry/schema/reference tests cover all 42 entries, deterministic JSON
   schemas (including cycle-safe recursive plan schemas), policy classification, preconditions/error shapes, and reference resolution.
   Planning/dispatch tests preview every registered mutation, check no writes/clock reads,
   verify preview IDs/plans match direct execution, and exercise stale plans and query
@@ -1005,8 +1057,14 @@ history. A future multi-user service will be the single writer for a tournament 
   external confirmation with ASSISTANT attribution/proposal/group audit metadata,
   stale-proposal rejection, and copy/reopen audit state).
 - Pairing tests exercise the self-contained contract, canonical serialization, validator,
-  import boundary, and manual/seeded-random/round-robin strategies without a database or
-  application object.
+  import boundary, and manual/seeded-random/round-robin, KOTH, QOTH, Swiss, and Quartile
+  strategies (including all 8-15 Quartile shapes/agreed examples, fixed schedules/byes,
+  hard repeat caps/refusals, fallback, ranking ties, orientation, and trace) without a
+  database or application object. Tournament-plan tests cover new strategy options,
+  `as_of_round`, Quartile block validation/canonical emission, and self-contained import
+  boundaries. Simulation/CLI tests cover fixed vs derived seeds, regular/Fontes as-of
+  snapshots, block continuation refusals, deterministic artifacts/batch, and failed-run
+  diagnostics for new strategies.
 - Storage tests use real temporary SQLite files and cover migration rollback, schema
   refusal, version 1, 2, and 3 to 4 migrations, persistence round trips for all round/outcome,
   pairing-provenance, prepared-plan, and schedule data, file copying, constraint and trigger enforcement,
@@ -1096,8 +1154,19 @@ history. A future multi-user service will be the single writer for a tournament 
   operation, generate/pair/start next round via assistant group then scoring, external
   artifact opener called for existing report/missing path safely, copy/reopen final state/
   audit equality, and architecture/import checks.
-- Remaining future work (E5 WESPA Swiss/KOTH pairing, E9 reports/interchange, hosted/web
-  front end, multi-user/server auth, streaming/local-model quality, document retrieval)
-  will reuse the same application/proposal, provider-independent assistant, and
-  deterministic scenario/invariant contracts without changing the engine or storing
-  credentials/transcripts in tournament files.
+- The E5 acceptance test drives only public production imports against real temporary
+  SQLite files: KOTH/QOTH strict ranked positions, repeated-opponent ignorance, bye-first
+  and orientation rules; Swiss score groups, hard repeat-cap refusal, explicit
+  repeat-increase re-pairing, promotion/fallback, and regular vs Fontes as-of snapshots in
+  one event; Quartile 8-15 shapes/agreed examples, fixed three-round groups/schedules/
+  byes, continuation from the block-start snapshot despite intervening results, atomic
+  roster/seed/as-of/provenance refusals, and fresh block/strategy switching after three
+  rounds; round-0 rating seeding/ties; deterministic replay/provenance/audit trace,
+  copy/reopen equality, manual bye reassignment/provenance clearing; persisted E5
+  plan/schedule/prepare/simulation/CLI evidence; example execution; and architecture/
+  import-boundary plus schema-v4/no-migration assertions.
+- Remaining future work is E9 reports/printable and machine-readable artifacts/interchange
+  (reference-dependent), hosted/web front end, multi-user/server auth, streaming/local-
+  model quality, and document retrieval; these reuse the same application/proposal,
+  provider-independent assistant, and deterministic scenario/invariant contracts without
+  changing the engine or storing credentials/transcripts in tournament files.

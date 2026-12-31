@@ -1,4 +1,10 @@
-"""Application operations, audit records, and repository boundaries."""
+"""Application operations, audit records, and repository boundaries.
+
+Projects tournament state into explicit as-of pairing requests (including
+pre-tournament round-0 rating seeding), enforces Quartile three-round block
+continuity from persisted provenance, and records pairing trace/digest
+metadata in audit entries without changing the storage schema.
+"""
 
 from dornkirk.application.audit import (
     Actor,

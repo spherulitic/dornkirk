@@ -1,0 +1,7 @@
+# Simulation-only scenario for examples/e5_plan.toml.
+# Dummy results fill boards deterministically; nothing here is real setup data.
+scenario_version = 1
+master_seed = 20260505
+
+[dummy_results]
+rating_influence = 0.2

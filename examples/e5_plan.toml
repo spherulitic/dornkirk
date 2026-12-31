@@ -1,0 +1,93 @@
+# Dornkirk E5 example plan: ranking, Swiss, and Quartile schedules.
+# Real setup data; simulation-only seed/results live in e5_scenario.toml.
+plan_version = 1
+
+[tournament]
+name = "Dornkirk E5 Example Lab"
+planned_rounds = 6
+ruleset = { identifier = "wespa", version = "0.1" }
+default_bye_spread = 75
+default_forfeit_spread = -75
+
+[[players]]
+key = "p01"
+name = "Player 01"
+rating = 2000
+
+[[players]]
+key = "p02"
+name = "Player 02"
+rating = 1950
+
+[[players]]
+key = "p03"
+name = "Player 03"
+rating = 1900
+
+[[players]]
+key = "p04"
+name = "Player 04"
+rating = 1850
+
+[[players]]
+key = "p05"
+name = "Player 05"
+rating = 1800
+
+[[players]]
+key = "p06"
+name = "Player 06"
+rating = 1750
+
+[[players]]
+key = "p07"
+name = "Player 07"
+rating = 1700
+
+[[players]]
+key = "p08"
+name = "Player 08"
+rating = 1650
+
+[grouping]
+mode = "explicit"
+
+[[grouping.divisions]]
+key = "open"
+name = "Open"
+players = ["p01", "p02", "p03", "p04", "p05", "p06", "p07", "p08"]
+
+# Rounds 1-3: one fixed Quartile block using pre-tournament seeding (as-of 0).
+[[schedule]]
+division = "open"
+rounds = "1-3"
+strategy = "quartile"
+strategy_version = "1"
+as_of_round = 0
+options = { block_start_round = 1, seed = 123 }
+
+# Round 4: Fontes-style Swiss from the as-of round 2 snapshot, hard repeat cap 2.
+[[schedule]]
+division = "open"
+rounds = "4"
+strategy = "swiss"
+strategy_version = "1"
+as_of_round = 2
+options = { allowed_repeats = 2 }
+
+# Round 5: ranked KOTH with a fixed seed; omitted as_of defaults to round 4.
+[[schedule]]
+division = "open"
+rounds = "5"
+strategy = "king_of_the_hill"
+strategy_version = "1"
+options = { seed = 11 }
+
+# Round 6: QOTH using pre-tournament seeding (as-of 0) and a fixed seed.
+[[schedule]]
+division = "open"
+rounds = "6"
+strategy = "queen_of_the_hill"
+strategy_version = "1"
+as_of_round = 0
+options = { seed = 12 }

@@ -29,8 +29,9 @@ R3 ``(p1, p2)`` bye p0.
 
 The same snapshot, seed, and block start reproduce identical group membership
 for all three rounds; only the schedule index changes with ``round_number``.
-Because this package is pure, application code (E5.4) must enforce roster and
-as-of snapshot continuity when continuing a block started at an earlier round.
+Because this package is pure, the application layer enforces roster, seed,
+as-of, and persisted-provenance continuity when continuing a block started at
+an earlier round; mismatches refuse atomically rather than regrouping.
 """
 
 from dataclasses import dataclass
