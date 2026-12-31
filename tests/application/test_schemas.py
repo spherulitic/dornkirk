@@ -141,7 +141,15 @@ def test_pairing_options_union_and_manual_boards_schema() -> None:
     union_schema = schema_for_type(PairingOptions)
     union_branches = [_obj(branch) for branch in _arr(union_schema["anyOf"])]
     option_titles = [branch["title"] for branch in union_branches]
-    assert option_titles == ["ManualOptions", "SeededRandomOptions", "RoundRobinOptions"]
+    assert option_titles == [
+        "ManualOptions",
+        "SeededRandomOptions",
+        "RoundRobinOptions",
+        "KingOfTheHillOptions",
+        "QueenOfTheHillOptions",
+        "SwissOptions",
+        "QuartileOptions",
+    ]
 
     manual_options = union_branches[0]
     manual_properties = _obj(manual_options["properties"])
@@ -158,7 +166,12 @@ def test_pairing_options_union_and_manual_boards_schema() -> None:
     pair_round_input = input_schema("pair_round")
     pair_properties = _obj(pair_round_input["properties"])
     options = _obj(pair_properties["options"])
-    assert len(_arr(options["anyOf"])) == 3
+    assert len(_arr(options["anyOf"])) == 7
+    as_of_round_schema = _obj(pair_properties["as_of_round"])
+    assert as_of_round_schema["anyOf"] == [
+        {"type": "integer"},
+        {"type": "null"},
+    ]
     assert pair_round_input["required"] == [
         "division_id",
         "round_number",

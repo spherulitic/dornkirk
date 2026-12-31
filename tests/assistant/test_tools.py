@@ -192,7 +192,15 @@ def test_tool_schemas_expose_grouping_and_strategy_option_discriminators() -> No
     pairing_branches = pairing_schema["anyOf"]
     assert isinstance(pairing_branches, list)
     kinds = {_discriminator_const(branch, "kind") for branch in pairing_branches}
-    assert kinds == {"manual", "seeded_random", "round_robin"}
+    assert kinds == {
+        "manual",
+        "seeded_random",
+        "round_robin",
+        "king_of_the_hill",
+        "queen_of_the_hill",
+        "swiss",
+        "quartile",
+    }
 
     plan_strategy_schema = schema_for_type(StrategyOptions)
     plan_branches = plan_strategy_schema["anyOf"]

@@ -95,7 +95,7 @@ from dornkirk.domain import (
     TournamentNotInProgressError,
     TournamentStatus,
 )
-from dornkirk.pairing import serialize_request
+from dornkirk.pairing import serialize_request, serialize_trace
 from dornkirk.tournament_plan import TournamentPlan
 
 
@@ -702,6 +702,7 @@ def _plan_pair_round(current: Tournament, arguments: PairRoundInput) -> _Transit
         strategy=arguments.strategy,
         options=arguments.options,
         seed=arguments.seed,
+        as_of_round=arguments.as_of_round,
     )
     result = generate_pairing(request)
     input_snapshot = serialize_request(request)
@@ -740,10 +741,12 @@ def _plan_pair_round(current: Tournament, arguments: PairRoundInput) -> _Transit
             ("ruleset_identifier", current.ruleset.identifier),
             ("ruleset_version", current.ruleset.version),
             ("seed", arguments.seed),
+            ("as_of_round", request.as_of_round),
             (
                 "input_snapshot_sha256",
                 hashlib.sha256(input_snapshot.encode("utf-8")).hexdigest(),
             ),
+            ("trace", serialize_trace(result.trace)),
         )
     )
     return _Transition(updated, tuple(details))

@@ -28,7 +28,11 @@ class RulesProfile(Protocol):
     def ruleset(self) -> RulesetRef: ...
 
     def calculate_standings(
-        self, tournament: Tournament, division_id: DivisionId
+        self,
+        tournament: Tournament,
+        division_id: DivisionId,
+        *,
+        through_round: int | None = None,
     ) -> DivisionStandings: ...
 
 
@@ -55,12 +59,18 @@ class Wespa01Profile:
         return WESPA_0_1
 
     def calculate_standings(
-        self, tournament: Tournament, division_id: DivisionId
+        self,
+        tournament: Tournament,
+        division_id: DivisionId,
+        *,
+        through_round: int | None = None,
     ) -> DivisionStandings:
         division = _find_division(tournament, division_id)
         tallies = {player.id: _Tally() for player in division.players}
         for round_ in division.rounds:
             if round_.status is RoundStatus.DRAFT:
+                continue
+            if through_round is not None and round_.number > through_round:
                 continue
             _apply_round(round_, tallies)
 
@@ -187,7 +197,17 @@ def registered_rulesets() -> tuple[RulesetRef, ...]:
     return tuple(_PROFILES)
 
 
-def calculate_standings(tournament: Tournament, division_id: DivisionId) -> DivisionStandings:
-    """Compute division standings using the tournament's registered rules profile."""
+def calculate_standings(
+    tournament: Tournament,
+    division_id: DivisionId,
+    *,
+    through_round: int | None = None,
+) -> DivisionStandings:
+    """Compute division standings using the tournament's registered rules profile.
+
+    When ``through_round`` is supplied, only started/completed rounds whose number
+    is at most ``through_round`` contribute outcomes; later rounds and drafts are
+    ignored. Omitting it preserves current-state standings across all rounds.
+    """
     profile = get_profile(tournament.ruleset)
-    return profile.calculate_standings(tournament, division_id)
+    return profile.calculate_standings(tournament, division_id, through_round=through_round)

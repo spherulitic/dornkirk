@@ -24,12 +24,15 @@ from dornkirk.application import (
     GetTournamentInput,
     GetTournamentPlanInput,
     InvalidOperationInputError,
+    KingOfTheHillOptions,
     ManualBoard,
     ManualOptions,
     MovePlayerInput,
     PairingOptions,
     PairRoundInput,
     PrepareTournamentInput,
+    QuartileOptions,
+    QueenOfTheHillOptions,
     ReconfigureTournamentInput,
     RecordGameResultInput,
     RecordMakeUpGameInput,
@@ -53,6 +56,7 @@ from dornkirk.application import (
     StartRoundInput,
     StartTournamentInput,
     StrategyRef,
+    SwissOptions,
     UnknownOperationError,
     UpdatePlayerInput,
     WithdrawPlayerInput,
@@ -345,6 +349,85 @@ def test_direct_option_union_decoding_requires_discriminator_or_fields() -> None
         decode_value(PairingOptions, {})
     assert "ambiguous union input" in ambiguous.value.message
     assert ambiguous.value.field is None
+
+
+def test_pair_round_decodes_expanded_ranking_options_and_as_of_round() -> None:
+    base = {"division_id": str(DIV), "round_number": 2, "seed": 7, "as_of_round": 1}
+    koth = decode_operation_input(
+        "pair_round",
+        {
+            **base,
+            "strategy": {"identifier": "king_of_the_hill", "version": "1"},
+            "options": {},
+        },
+    )
+    assert isinstance(koth, PairRoundInput)
+    assert koth.options == KingOfTheHillOptions()
+    assert koth.as_of_round == 1
+    assert koth.seed == 7
+
+    qoth = decode_operation_input(
+        "pair_round",
+        {
+            **base,
+            "strategy": {"identifier": "queen_of_the_hill", "version": "1"},
+            "options": {"kind": "queen_of_the_hill"},
+        },
+    )
+    assert isinstance(qoth, PairRoundInput)
+    assert qoth.options == QueenOfTheHillOptions()
+
+    swiss = decode_operation_input(
+        "pair_round",
+        {
+            **base,
+            "strategy": {"identifier": "swiss", "version": "1"},
+            "options": {"allowed_repeats": 2},
+        },
+    )
+    assert isinstance(swiss, PairRoundInput)
+    assert swiss.options == SwissOptions(allowed_repeats=2)
+
+    quartile = decode_operation_input(
+        "pair_round",
+        {
+            **base,
+            "strategy": {"identifier": "quartile", "version": "1"},
+            "options": {"kind": "quartile", "block_start_round": 2},
+        },
+    )
+    assert isinstance(quartile, PairRoundInput)
+    assert quartile.options == QuartileOptions(block_start_round=2)
+
+    assert decode_value(PairingOptions, {"kind": "swiss", "allowed_repeats": 1}) == SwissOptions(
+        allowed_repeats=1
+    )
+    assert decode_value(PairingOptions, {"kind": "quartile"}) == QuartileOptions()
+    assert decode_value(PairingOptions, {"kind": "king_of_the_hill"}) == KingOfTheHillOptions()
+    assert decode_value(PairingOptions, {"kind": "queen_of_the_hill"}) == QueenOfTheHillOptions()
+
+    with pytest.raises(InvalidOperationInputError) as bad_as_of:
+        decode_operation_input(
+            "pair_round",
+            {
+                **base,
+                "as_of_round": True,
+                "strategy": {"identifier": "king_of_the_hill", "version": "1"},
+                "options": {"kind": "king_of_the_hill"},
+            },
+        )
+    assert bad_as_of.value.field == "as_of_round"
+
+    with pytest.raises(InvalidOperationInputError) as conflict:
+        decode_operation_input(
+            "pair_round",
+            {
+                **base,
+                "strategy": {"identifier": "swiss", "version": "1"},
+                "options": {"kind": "manual"},
+            },
+        )
+    assert conflict.value.field == "options.kind"
 
 
 def test_prepare_plan_grouping_and_schedule_variants_decode() -> None:

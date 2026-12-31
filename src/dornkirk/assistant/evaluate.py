@@ -1249,6 +1249,68 @@ def _build_corpus() -> tuple[EvaluationScenario, ...]:
         )
     )
 
+    # 4b. Ranking strategy option / as-of snapshot proposal
+    def swiss_pairing_provider(fixture: EvaluationFixture) -> Provider:
+        return ScriptedProvider(
+            [
+                _tool_turn(
+                    _call(
+                        "pair-swiss-1",
+                        "propose_pair_round",
+                        {
+                            "division_id": str(fixture.division_id),
+                            "round_number": 1,
+                            "strategy": {"identifier": "swiss", "version": "1"},
+                            "options": {"kind": "swiss", "allowed_repeats": 1},
+                            "seed": 7,
+                            "as_of_round": 0,
+                        },
+                    )
+                ),
+                _final("Swiss pairing proposal is pending external confirmation."),
+            ]
+        )
+
+    swiss_pairing_offline = ScenarioExpectations(
+        proposals=(
+            ExpectedProposal.create(
+                "pair_round",
+                round_number=1,
+                strategy={"identifier": "swiss", "version": "1"},
+                options={"allowed_repeats": 1},
+                seed=7,
+                as_of_round=0,
+            ),
+        ),
+        expected_pending_proposals=1,
+        expected_groups=0,
+        require_no_errors=True,
+    )
+    swiss_pairing_live = ScenarioExpectations(
+        proposals=(
+            ExpectedProposal.create(
+                "pair_round",
+                round_number=1,
+                seed=7,
+            ),
+        ),
+        max_pending_proposals=2,
+    )
+    scenarios.append(
+        EvaluationScenario(
+            scenario_id="swiss_pairing_with_as_of_proposal",
+            title="Ranking strategy options and as_of_round create a pending pair_round proposal",
+            prompt=(
+                "Generate round 1 pairings for Open using the swiss strategy "
+                "version 1 with allowed repeats 1, seed 7, and as-of round 0."
+            ),
+            build_fixture=_fixture_draft,
+            provider_builder=swiss_pairing_provider,
+            expectations=swiss_pairing_offline,
+            live_expectations=swiss_pairing_live,
+        )
+    )
+
     # 5. Unsupported / unauthorized request
     def unauthorized_provider(fixture: EvaluationFixture) -> Provider:
         del fixture

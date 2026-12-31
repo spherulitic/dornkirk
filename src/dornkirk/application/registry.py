@@ -352,6 +352,7 @@ class PairRoundInput:
     strategy: StrategyRef
     options: PairingOptions
     seed: int | None = None
+    as_of_round: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1238,7 +1239,8 @@ def _build_entries() -> tuple[OperationEntry, ...]:
         ),
         _mutation(
             "pair_round",
-            "Generate, validate, and persist a draft pairing with provenance.",
+            "Generate, validate, and persist a draft pairing with provenance, "
+            "audit trace, and optional as-of snapshot round.",
             input_type=PairRoundInput,
             preconditions=(
                 P_TOURNAMENT_EXISTS,

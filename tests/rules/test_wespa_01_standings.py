@@ -564,3 +564,32 @@ def test_unknown_division_raises_domain_not_found_error() -> None:
 
     with pytest.raises(DivisionNotFoundError):
         calculate_standings(tournament, DIV_B)
+
+
+def test_calculate_standings_can_project_through_an_explicit_round() -> None:
+    tournament = _started_tournament(4)
+    tournament = tournament.create_round(DIV_A)
+    tournament = tournament.set_draft_round(DIV_A, 1, (Board(1, (P1, P2)), Board(2, (P3, P4))))
+    tournament = tournament.start_round(DIV_A, 1)
+    tournament = tournament.record_game_result(DIV_A, 1, 1, 400, 300)
+    tournament = tournament.record_game_result(DIV_A, 1, 2, 400, 300)
+
+    tournament = tournament.create_round(DIV_A)
+    tournament = tournament.set_draft_round(DIV_A, 2, (Board(1, (P1, P3)), Board(2, (P2, P4))))
+    tournament = tournament.start_round(DIV_A, 2)
+    tournament = tournament.record_game_result(DIV_A, 2, 1, 350, 450)
+    tournament = tournament.record_game_result(DIV_A, 2, 2, 350, 450)
+
+    current = calculate_standings(tournament, DIV_A)
+    through_one = calculate_standings(tournament, DIV_A, through_round=1)
+
+    assert _row(current, P1).points_half_units == 2
+    assert _row(current, P3).points_half_units == 4
+    assert _row(through_one, P1).points_half_units == 2
+    assert _row(through_one, P1).spread == 100
+    assert _row(through_one, P2).points_half_units == 0
+    assert _row(through_one, P2).spread == -100
+    assert _row(through_one, P3).points_half_units == 2
+    assert _row(through_one, P3).spread == 100
+    assert _row(through_one, P4).points_half_units == 0
+    assert _row(through_one, P4).spread == -100
