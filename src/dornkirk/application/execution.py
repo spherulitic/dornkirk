@@ -264,6 +264,28 @@ class OperationDispatcher:
         validated = validate_operation_input(entry, arguments)
         return self._service._plan_for(entry.name, validated)
 
+    def preview_against(
+        self,
+        operation: str,
+        arguments: object,
+        *,
+        base: Tournament | None,
+    ) -> MutationPlan:
+        """Purely preview a mutation against an explicit base snapshot.
+
+        This is the sequential-planning building block used by proposal groups:
+        the supplied snapshot may be the projected target of a prior accepted
+        operation rather than the repository's current state. It has the same
+        validation and zero-side-effect guarantees as :meth:`preview`.
+        """
+        entry = get_operation(operation)
+        if not entry.is_mutation:
+            raise InvalidOperationInputError(
+                entry.name, f"operation {entry.name!r} is a query, not a mutation"
+            )
+        validated = validate_operation_input(entry, arguments)
+        return self._service._plan_against(entry.name, validated, base=base)
+
     def apply(
         self,
         plan: MutationPlan,

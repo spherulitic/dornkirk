@@ -334,6 +334,50 @@ The auto-confirm handler is the integration point shared by the implemented E4 s
 runner and future automated clients; the E7 LLM provider/tool loop and E8 TUI are not
 implemented yet and are expected to build on this same proposal/client contract.
 
+### Sequential proposal groups for independent operations (E7.1)
+
+`ProposalClient` also manages session-scoped `ProposalGroup` values built from ordered
+`OperationRequest(operation, arguments)` candidates. `create_group`/`propose_group` plans
+each candidate accept-or-fail in order against the projected target snapshot of the last
+accepted item (using `OperationDispatcher.preview_against` and the same pure planners),
+not merely the repository's original state. Planning performs no repository/audit writes,
+persistent version increments, or clock reads, and allocates generated domain IDs and
+accepted item proposal IDs exactly once; execution applies the stored plans without
+re-planning or reallocating IDs. Each accepted `ProposalGroupItem` is itself a
+single-operation `ProposalPreview` carrying its stable item/proposal ID, exact
+`MutationPlan`, projected base tournament snapshot, and base/target versions. Rejected
+candidates become `ProposalGroupItemFailure` records preserving the typed error
+type/category/message/context (retaining the original exception, field/path, and full
+`PairingError` diagnostics rather than flattening to strings) and leave projected state
+unchanged so later independent candidates still plan. Unexpected programming exceptions
+propagate rather than being swallowed. `ProposalGroupPreview` aggregates accepted item
+previews/plans plus rejected failures, group base/target versions, bound actor/source,
+and registry-derived policy (`CONFIRM` if any accepted item requires confirmation,
+otherwise `NONE`; empty-accepted groups are `NONE`).
+
+`execute_group`/`confirm_group` enforce the aggregate policy centrally: `NONE` groups
+ignore supplied handlers; `CONFIRM` groups require an approving `GroupConfirmationHandler`
+receiving the aggregate preview once, with missing/denied confirmation raising
+`GroupConfirmationRequiredError`/`GroupConfirmationDeniedError` (typed
+`ConfirmationRequiredError`/`ConfirmationDeniedError` subclasses) and executing nothing.
+Repeated execution after all accepted items completed skips the handler and returns
+recorded outcomes with `already_executed=True`. Execution is intentionally partial and
+independent, not all-or-nothing: accepted items commit in order through the shared atomic
+plan apply path, each with its own state-version increment, audit entry, bound actor/source,
+and timestamp, and append collision-safe `proposal_id`, `group_id`, `group_item_index`, and
+`item_index` details to the existing audit details JSON (single-proposal details remain
+unchanged). Each `ProposalGroupItemExecutionResult` exposes operation, item/proposal
+identity, resulting snapshot/version/audit entry, `already_executed`, or a structured
+stale/failed outcome. Freshness is checked per item against the exact captured base
+version/identity/snapshot: external state changes make affected items stale without writes
+or clock reads, never silently replan them, and report remaining statuses accurately;
+already-completed items are not reapplied while remaining fresh items can still execute
+when their base matches. There is no group rollback. `get_group`/`list_groups`/
+`preview_group`/`get_group_item`/`preview_group_item` mirror proposal retrieval with
+distinct typed unknown-group/item errors, and `run_group` creates and executes in one call.
+Group identity persists only in audit details JSON (no schema migration); the public
+`TournamentService` remains at 42 registry-covered methods.
+
 ### Simulation lab, artifacts, batch, and CLI (E4.3/E4.4)
 
 The E4 simulation package is a test-only lab built on the same application/E6 proposal
@@ -616,7 +660,12 @@ history. A future multi-user service will be the single writer for a tournament 
   with ignored handlers, deliberate missing-handler/denial/later-approval flows, scripted
   and auto-confirm handlers with automated context, stale and stale-initial rejection,
   idempotent repeated confirmation with recorded outcomes, audit `proposal_id`/collision
-  handling, and typed error/diagnostic preservation. Plan tests cover domain
+  handling, and typed error/diagnostic preservation. Proposal-group tests cover sequential
+  projected-state planning, generated-ID stability, mixed accepted/rejected candidates with
+  preserved domain/pairing failures, aggregate policy/confirmation handlers, per-item atomic
+  audit/group metadata, partial independent execution, stale and repeated-execution
+  idempotency, collision-safe group details, and SQLite copy/reopen round-trips. Plan tests
+  cover domain
   provenance/schedule validation and preservation, preparation preview/direct/proposal
   parity, effective-plan derivation/export, manual-tournament behavior, and schema v4
   storage/corruption behavior.
