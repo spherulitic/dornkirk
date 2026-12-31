@@ -25,6 +25,11 @@ from dornkirk.application.errors import (
     TournamentNotFoundError,
     UnknownOperationError,
 )
+from dornkirk.application.execution import (
+    OperationDispatcher,
+    QueryResult,
+    validate_operation_input,
+)
 from dornkirk.application.memory import InMemoryTournamentRepository
 from dornkirk.application.pairing import (
     MANUAL_STRATEGY,
@@ -40,6 +45,7 @@ from dornkirk.application.pairing import (
     SeededRandomOptions,
     StrategyRef,
 )
+from dornkirk.application.planning import MutationPlan
 from dornkirk.application.protocols import (
     Clock,
     IdGenerator,
@@ -160,6 +166,8 @@ __all__ = [
     "ManualBoard",
     "ManualOptions",
     "MovePlayerInput",
+    "MutationPlan",
+    "OperationDispatcher",
     "OperationEntry",
     "OperationKind",
     "OperationRegistry",
@@ -168,6 +176,7 @@ __all__ = [
     "PairingOptions",
     "PlayerCandidate",
     "Precondition",
+    "QueryResult",
     "ReconfigureTournamentInput",
     "RecordGameResultInput",
     "RecordMakeUpGameInput",
@@ -218,4 +227,5 @@ __all__ = [
     "resolve_player",
     "result_schema",
     "schema_for_type",
+    "validate_operation_input",
 ]
