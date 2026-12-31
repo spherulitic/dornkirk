@@ -18,7 +18,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from decimal import Decimal
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 
 from dornkirk.application.registry import OPERATION_REGISTRY, OperationEntry
 from dornkirk.domain.ids import DivisionId, PlayerId, TournamentId
@@ -219,6 +219,19 @@ class _SchemaBuilder:
             properties[field.name] = self._schema(hint)
             if field.default is _MISSING and field.default_factory is _MISSING:
                 required.append(field.name)
+        # ClassVar string discriminators (mode/kind) are not dataclass fields, but
+        # exposing them as const properties lets schema consumers disambiguate
+        # otherwise structurally overlapping union branches. They are optional in
+        # the schema because decoder context can also resolve some unions.
+        for discriminator_name in ("kind", "mode"):
+            hint = hints.get(discriminator_name)
+            if typing.get_origin(hint) is ClassVar:
+                value = getattr(annotation, discriminator_name, None)
+                if isinstance(value, str):
+                    properties[discriminator_name] = {
+                        "type": "string",
+                        "const": value,
+                    }
         return {
             "type": "object",
             "title": annotation.__name__,

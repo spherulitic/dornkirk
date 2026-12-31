@@ -33,7 +33,7 @@ behavior.
 | `simulation` | Implemented | Deterministic test-only simulation lab: versioned scenarios, seed derivation, dummy/scripted results, runner over E6 proposals, invariant checks, deterministic run JSON/HTML artifacts, and batch mode with reproducible failure summaries. Uses only application operations and the real SQLite adapter through the runner; no model provider. |
 | `cli` | Implemented | Headless stdlib argparse entry point (`python -m dornkirk.cli`) for real `prepare`, isolated simulation `run`/`simulate`, and seed-list/range `batch` commands with clear output safety and exit codes. |
 | `reports` | Planned | Deterministic pairing sheets, standings, and printable or machine-readable artifacts (E9). Simple simulation inspection HTML exists in `simulation`, not final print-quality reporting. |
-| `assistant` | Planned | LLM provider integration that turns natural language into application queries or proposed operations (E7). |
+| `assistant` | Implemented (E7.2 core) | Provider-independent non-streaming provider/message/tool types, scripted/fake provider, registry-derived query/proposal tools plus deterministic reference tools, schema/type-driven JSON input decoding, bounded deterministic tool results with explicit truncation metadata/full handles, and a pending-proposal-only tool runtime. No provider SDK/network/UI/storage imports; live session loop and hosted adapter remain E7.3/E7.4. |
 | `tui` | Planned | The first interactive Textual front end (E8). |
 
 The `pairing` package is self-contained. It uses its own frozen request/result types and
@@ -48,9 +48,9 @@ re-pairs players automatically after withdrawals, corrections, or other event-da
 ## Dependency direction
 
 ```text
-tui / assistant (planned)        cli (implemented)
-          |                          |
-          v                          v
+assistant (E7.2 core)   tui (planned)   cli (implemented)
+         |                   |                    |
+         v                   v                    v
      application ---> rules ---> domain
        |  |                        ^
        |  +-----------> pairing    |
@@ -83,6 +83,11 @@ tui / assistant (planned)        cli (implemented)
 - `cli` is a thin stdlib adapter over `application`, `simulation`, `storage`, and
   `tournament_plan`: `prepare` uses the normal proposal flow with human attribution while
   `run`/`batch` invoke the deterministic simulation artifact APIs.
+- `assistant` is provider-independent and imports only stdlib plus application/domain
+  pure types (and `dornkirk.rules` error classes for classification); its pure
+  protocol/fake/tool/decoder/bounds modules avoid storage, TUI, network/SDK, filesystem,
+  shell, and runtime imports. It reaches state only through `ProposalClient` queries/
+  pending proposal creation and never confirms or executes proposals.
 - Future front ends and adapters reach tournament state through application operations
   and queries rather than through SQLite.
 
@@ -378,6 +383,48 @@ distinct typed unknown-group/item errors, and `run_group` creates and executes i
 Group identity persists only in audit details JSON (no schema migration); the public
 `TournamentService` remains at 42 registry-covered methods.
 
+### Registry-derived assistant tools and bounded results (E7.2)
+
+`dornkirk.assistant` is the provider-independent assistant core. It defines frozen
+`Provider` protocol/message/tool-call/response types (`CompletionRequest`,
+`AssistantTurn`, `ToolCall`, `ToolDefinition`, `ToolResultMessage`, finish/usage
+metadata) and a deterministic offline `ScriptedProvider`/`FakeProvider` accepting scripted
+turns or a callable; there is no provider SDK, network, credentials, filesystem, or engine
+calculation in the package.
+
+`ToolCatalog`/`generate_tools` derive one `query_<operation>` tool per E6 query and one
+`propose_<operation>` tool per E6 mutation directly from `OPERATION_REGISTRY` and its
+input schemas (42 operation tools initially: 6 query + 36 proposal) plus four deterministic
+reference tools (`resolve_division`, `resolve_player`, `list_division_candidates`,
+`list_player_candidates`) built on the engine reference helpers. No tool confirms or
+executes proposals, accesses SQLite/raw SQL, runs shell/filesystem/network commands, or
+mutates outside `ProposalClient.create_proposal`. Proposal tools decode typed arguments,
+create session-scoped pending proposals with ASSISTANT attribution, and return
+identity/status/preview/change details or typed structured errors; `ToolRuntime` also
+offers `create_pending_group` for E7.3 to compose E7.1 groups without execution.
+
+`decode_operation_input`/`decode_value` use the same resolved annotations as the E6 schema
+builder to convert strict JSON mappings (or JSON text) into frozen input dataclasses,
+covering nested dataclasses, recursive `PlanOptionValue`, enums, domain IDs/UUIDs,
+tuples/sequences, mappings, optionals/unions/literals, and defaults. Dataclass `ClassVar`
+string discriminators are emitted as optional `const` schema properties: `mode` for
+rating/explicit grouping and `kind` for strategy options (`manual`, `seeded_random`,
+`round_robin`, `future`). The decoder accepts and strips those optional discriminators,
+and for strategy-option unions also uses the sibling `strategy` field as context (known
+strategy identifiers select their typed options; unknown plan strategies select
+`FutureStrategyOptions`). Ambiguous or conflicting/under-specified unions are rejected
+with `InvalidOperationInputError` operation/field-path context rather than guessed.
+
+Bounded model results use deterministic JSON conversion (`to_json_value` sorted keys,
+stable UUID/enum/dataclass/tuple/diagnostic/error conversion; arbitrary names/strings
+remain JSON data under a data notice). `BoundsConfig` limits characters, collection
+items, nesting depth, and string length; `bound_json` returns explicit
+`TruncationEvent`/counts/omitted summary metadata and `ToolRuntime` returns both the raw
+full engine result/full JSON payload and a bounded model payload with a retrievable
+`result-<n>` handle (`get_full_result`). Proposal preview/change details, stale/
+precondition/domain errors, and `PairingError` codes/messages/context are preserved
+structurally; truncation is explicit and never silently substitutes official numbers.
+
 ### Simulation lab, artifacts, batch, and CLI (E4.3/E4.4)
 
 The E4 simulation package is a test-only lab built on the same application/E6 proposal
@@ -669,6 +716,12 @@ history. A future multi-user service will be the single writer for a tournament 
   provenance/schedule validation and preservation, preparation preview/direct/proposal
   parity, effective-plan derivation/export, manual-tournament behavior, and schema v4
   storage/corruption behavior.
+- Assistant tests cover provider protocol/scripted fake behavior, registry-derived catalog
+  counts/kinds/names/schemas and fake-registry additions, every registered input contract
+  JSON round-trip plus defaults/invalid-field paths/recursive plan options/discriminators,
+  bounded result limits/truncation/full handles/diagnostics/error/serialization and
+  injection-like data, all query/reference/proposal runtime paths without side effects,
+  pending-only/no-confirm behavior, and import boundaries (no storage/TUI/network/SDK).
 - Pairing tests exercise the self-contained contract, canonical serialization, validator,
   import boundary, and manual/seeded-random/round-robin strategies without a database or
   application object.
