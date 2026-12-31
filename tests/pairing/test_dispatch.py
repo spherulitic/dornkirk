@@ -67,6 +67,7 @@ def test_all_builtin_strategies_work_through_one_dispatch_call_site() -> None:
         "queen_of_the_hill",
         "round_robin",
         "seeded_random",
+        "swiss",
     )
 
 
@@ -87,6 +88,7 @@ def test_unknown_strategy_identifier_has_actionable_diagnostic() -> None:
         "queen_of_the_hill",
         "round_robin",
         "seeded_random",
+        "swiss",
     )
     assert "nonexistent" in diagnostic.message
 

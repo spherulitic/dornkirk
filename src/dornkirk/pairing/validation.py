@@ -3,7 +3,7 @@
 from collections import Counter
 
 from dornkirk.pairing.diagnostics import Diagnostic, DiagnosticCode, diagnostic
-from dornkirk.pairing.models import PairingRequest, PairingResult
+from dornkirk.pairing.models import PairingRequest, PairingResult, SwissOptions
 
 
 def _is_positive_int(value: object) -> bool:
@@ -12,6 +12,34 @@ def _is_positive_int(value: object) -> bool:
 
 def _is_int_not_bool(value: object) -> bool:
     return not isinstance(value, bool) and isinstance(value, int)
+
+
+def _is_non_negative_int(value: object) -> bool:
+    return _is_int_not_bool(value) and isinstance(value, int) and value >= 0
+
+
+def swiss_option_diagnostics(
+    request: PairingRequest,
+    options: SwissOptions,
+) -> tuple[Diagnostic, ...]:
+    """Validate typed Swiss option values and report structured diagnostics."""
+
+    if _is_non_negative_int(options.allowed_repeats):
+        return ()
+    value = options.allowed_repeats
+    return (
+        diagnostic(
+            DiagnosticCode.INVALID_STRATEGY_OPTIONS,
+            "Swiss option allowed_repeats must be a non-negative integer "
+            "(booleans are not allowed).",
+            strategy=request.strategy.identifier,
+            version=request.strategy.version,
+            option="allowed_repeats",
+            value=_number_context(value),
+            actual_type=type(value).__name__,
+            expected="non-negative integer",
+        ),
+    )
 
 
 def _nonempty_str(value: object) -> bool:
@@ -88,6 +116,9 @@ def validate_request(request: PairingRequest) -> tuple[Diagnostic, ...]:
                 as_of_round=_number_context(request.as_of_round),
             )
         )
+
+    if isinstance(request.options, SwissOptions):
+        diagnostics.extend(swiss_option_diagnostics(request, request.options))
 
     player_ids: list[str] = []
     for player in request.players:

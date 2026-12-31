@@ -604,6 +604,7 @@ def test_manual_failures_raise_typed_diagnostics_and_preserve_state(
         "queen_of_the_hill",
         "round_robin",
         "seeded_random",
+        "swiss",
     )
     _assert_unchanged(service, snapshot, history)
 
