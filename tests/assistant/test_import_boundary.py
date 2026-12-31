@@ -129,3 +129,20 @@ def test_runtime_source_never_calls_confirm_execute_run_or_storage() -> None:
         "sqlite",
     ):
         assert forbidden not in source
+
+
+def test_session_source_never_calls_confirm_execute_run_or_storage() -> None:
+    source = (ASSISTANT_PACKAGE / "session.py").read_text(encoding="utf-8")
+    for forbidden in (
+        "self._client.execute",
+        "self._client.confirm",
+        "self._client.run",
+        "self._client.execute_group",
+        "self._client.confirm_group",
+        "self._client.run_group",
+        ".confirm(",
+        "sqlite",
+        "socket",
+        "urllib",
+    ):
+        assert forbidden not in source
