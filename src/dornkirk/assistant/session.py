@@ -41,6 +41,7 @@ from dornkirk.application.schemas import JsonObject, JsonValue
 from dornkirk.application.service import TournamentService
 from dornkirk.assistant.bounding import BoundedJson, BoundsConfig, bound_json
 from dornkirk.assistant.decoding import decode_operation_input
+from dornkirk.assistant.errors import ProviderError
 from dornkirk.assistant.protocol import (
     AssistantMessage,
     AssistantTurn,
@@ -1265,15 +1266,20 @@ class AssistantSession:
                 context={"iteration": iteration},
             )
             return
+        context: JsonObject = {
+            "iteration": iteration,
+            "exception_type": f"{type(error).__module__}.{raw_name}",
+        }
+        if isinstance(error, ProviderError):
+            context["provider_kind"] = error.kind
+            context["retryable"] = error.retryable
+            context["status_code"] = error.status_code
         self._add_session_error(
             collector,
             AssistantErrorCategory.PROVIDER_ERROR,
             raw_name,
             str(error) or raw_name,
-            context={
-                "iteration": iteration,
-                "exception_type": f"{type(error).__module__}.{raw_name}",
-            },
+            context=context,
         )
 
     @staticmethod

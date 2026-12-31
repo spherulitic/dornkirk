@@ -1,10 +1,14 @@
 """Provider-independent assistant core: tools, decoding, bounds, and runtime.
 
-This package contains no provider SDK, network adapter, SQLite access, shell,
-filesystem, TUI, or model-confirmation capability. Tools generated from the E6
-registry plus deterministic reference tools can query current state, resolve
-references, or create pending proposals only.
+The core is provider-independent and contains no provider SDK, SQLite access,
+shell, filesystem, TUI, or model-confirmation capability. Tools generated from the
+E6 registry plus deterministic reference tools can query current state, resolve
+references, or create pending proposals only. The opt-in BYOK OpenAI-compatible
+adapter uses stdlib HTTP/JSON in its own module; the evaluation harness runs
+deterministically offline and makes live calls only when explicitly requested.
 """
+
+from typing import TYPE_CHECKING
 
 from dornkirk.assistant.bounding import (
     BoundedJson,
@@ -20,11 +24,30 @@ from dornkirk.assistant.decoding import (
 )
 from dornkirk.assistant.errors import (
     AssistantError,
+    ProviderConfigurationError,
+    ProviderConnectionError,
+    ProviderError,
+    ProviderHTTPError,
+    ProviderResponseError,
+    ProviderTimeoutError,
     ScriptedProviderExhaustedError,
     UnknownResultHandleError,
     UnknownToolError,
 )
 from dornkirk.assistant.fake import FakeProvider, ScriptedProvider
+from dornkirk.assistant.openai_compatible import (
+    HttpRequest,
+    HttpResponse,
+    HttpTransport,
+    OpenAICompatibleConfig,
+    OpenAICompatibleProvider,
+    UrllibHttpTransport,
+    build_openai_request_payload,
+    load_config_from_env,
+    load_openai_compatible_config,
+    map_openai_response,
+    redact_secrets,
+)
 from dornkirk.assistant.protocol import (
     AssistantMessage,
     AssistantTurn,
@@ -91,6 +114,49 @@ from dornkirk.assistant.tools import (
     query_tool_name,
 )
 
+if TYPE_CHECKING:
+    from dornkirk.assistant.evaluate import (
+        EvaluationCheck,
+        EvaluationFixture,
+        EvaluationMetrics,
+        EvaluationScenario,
+        EvaluationScenarioResult,
+        EvaluationSummary,
+        ExpectedProposal,
+        ScenarioExpectations,
+        evaluation_corpus,
+        run_live_evaluation,
+        run_offline_evaluation,
+        scenario_corpus,
+    )
+
+
+_EVALUATION_EXPORTS = frozenset(
+    {
+        "EvaluationCheck",
+        "EvaluationFixture",
+        "EvaluationMetrics",
+        "EvaluationScenario",
+        "EvaluationScenarioResult",
+        "EvaluationSummary",
+        "ExpectedProposal",
+        "ScenarioExpectations",
+        "evaluation_corpus",
+        "run_live_evaluation",
+        "run_offline_evaluation",
+        "scenario_corpus",
+    }
+)
+
+
+def __getattr__(name: str) -> object:
+    if name in _EVALUATION_EXPORTS:
+        import dornkirk.assistant.evaluate as evaluation
+
+        return getattr(evaluation, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 __all__ = [
     "ASSISTANT_SYSTEM_INSTRUCTIONS",
     "LIST_DIVISION_CANDIDATES_TOOL",
@@ -115,19 +181,38 @@ __all__ = [
     "BoundsConfig",
     "ChatResponse",
     "CompletionRequest",
+    "EvaluationCheck",
+    "EvaluationFixture",
+    "EvaluationMetrics",
+    "EvaluationScenario",
+    "EvaluationScenarioResult",
+    "EvaluationSummary",
+    "ExpectedProposal",
     "FakeProvider",
     "FinishReason",
+    "HttpRequest",
+    "HttpResponse",
+    "HttpTransport",
     "ListDivisionCandidatesInput",
     "ListPlayerCandidatesInput",
     "ModelResponse",
     "ModelTurn",
+    "OpenAICompatibleConfig",
+    "OpenAICompatibleProvider",
     "PendingGroupInfo",
     "PendingProposalInfo",
     "Provider",
+    "ProviderConfigurationError",
+    "ProviderConnectionError",
+    "ProviderError",
+    "ProviderHTTPError",
     "ProviderMessage",
+    "ProviderResponseError",
+    "ProviderTimeoutError",
     "QueryArtifact",
     "ResolveDivisionToolInput",
     "ResolvePlayerToolInput",
+    "ScenarioExpectations",
     "ScriptedProvider",
     "ScriptedProviderExhaustedError",
     "SessionBounds",
@@ -142,9 +227,11 @@ __all__ = [
     "TruncationEvent",
     "UnknownResultHandleError",
     "UnknownToolError",
+    "UrllibHttpTransport",
     "Usage",
     "UserMessage",
     "bound_json",
+    "build_openai_request_payload",
     "build_session_instructions",
     "canonical_json",
     "classify_error",
@@ -154,11 +241,19 @@ __all__ = [
     "default_tool_catalog",
     "diagnostic_to_json",
     "error_to_json",
+    "evaluation_corpus",
     "generate_tools",
     "json_dumps",
+    "load_config_from_env",
+    "load_openai_compatible_config",
+    "map_openai_response",
     "parse_json_arguments",
     "proposal_preview_to_json",
     "proposal_tool_name",
     "query_tool_name",
+    "redact_secrets",
+    "run_live_evaluation",
+    "run_offline_evaluation",
+    "scenario_corpus",
     "to_json_value",
 ]

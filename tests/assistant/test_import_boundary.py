@@ -45,6 +45,8 @@ DISALLOWED_TOP_LEVEL = frozenset(
         "shutil",
     }
 )
+HOSTED_ADAPTER = "openai_compatible.py"
+ADAPTER_ALLOWED_TOP_LEVEL = frozenset({"http", "urllib", "socket", "ssl", "os"})
 DISALLOWED_DORNKIRK = frozenset(
     {
         "dornkirk.storage",
@@ -66,9 +68,11 @@ def _imported_modules(path: Path) -> set[str]:
     return modules
 
 
-def _module_disallowed(module: str) -> bool:
+def _module_disallowed(module: str, *, hosted_adapter: bool = False) -> bool:
     top = module.split(".", maxsplit=1)[0]
-    if top in DISALLOWED_TOP_LEVEL:
+    if hosted_adapter and top in ADAPTER_ALLOWED_TOP_LEVEL:
+        pass
+    elif top in DISALLOWED_TOP_LEVEL:
         return True
     if top not in sys.stdlib_module_names and top != "dornkirk":
         return True
@@ -81,8 +85,9 @@ def _module_disallowed(module: str) -> bool:
 def test_assistant_imports_avoid_storage_ui_network_shell_and_sdk() -> None:
     violations: list[str] = []
     for path in sorted(ASSISTANT_PACKAGE.glob("*.py")):
+        hosted_adapter = path.name == HOSTED_ADAPTER
         for module in sorted(_imported_modules(path)):
-            if _module_disallowed(module):
+            if _module_disallowed(module, hosted_adapter=hosted_adapter):
                 violations.append(f"{path.name}: import {module}")
     assert violations == []
 
@@ -146,3 +151,15 @@ def test_session_source_never_calls_confirm_execute_run_or_storage() -> None:
         "urllib",
     ):
         assert forbidden not in source
+
+
+def test_hosted_adapter_is_the_only_assistant_module_with_network_or_env_io() -> None:
+    network_modules = {"http", "urllib", "socket", "ssl", "os"}
+    for path in sorted(ASSISTANT_PACKAGE.glob("*.py")):
+        tops = {module.split(".", maxsplit=1)[0] for module in _imported_modules(path)}
+        if path.name == HOSTED_ADAPTER:
+            assert "os" in tops
+            assert "urllib" in tops
+            assert not (tops & {"openai", "anthropic", "requests", "httpx", "sqlite3"})
+        else:
+            assert not (tops & network_modules), path.name
