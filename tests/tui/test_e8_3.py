@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
+from textual.containers import VerticalScroll
 from textual.pilot import Pilot
 from textual.widgets import DataTable, Input, Static
 
@@ -547,6 +548,40 @@ def test_controller_artifact_opener_valid_missing_no_hint_and_headless_failures(
 # ---------------------------------------------------------------------------
 # Textual interaction tests
 # ---------------------------------------------------------------------------
+
+
+def test_app_assistant_dock_visible_and_full_width_at_compact_size(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "conversation.db"
+    create_conversation_fixture(path)
+
+    async def scenario() -> None:
+        gateway = AssistantSessionGateway(provider=_query_provider())
+        session = TournamentSession(assistant=gateway)
+        app = DornkirkTuiApp(session=session, startup_path=path)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            shell = _shell(app)
+            input_widget = shell.query_one("#assistant-input", Input)
+            log = shell.query_one("#conversation-log", Static)
+            scroll = shell.query_one("#conversation-scroll", VerticalScroll)
+            region = input_widget.region
+            assert not _input_disabled(input_widget)
+            assert region.x == 1
+            assert region.width == app.size.width - 2
+            assert region.y + region.height <= app.size.height
+            assert scroll.region.height >= 4
+            assert log.region.height >= 1
+            assert log.region.y < region.y
+
+            await _press(pilot, "c")
+            assert app.focused is input_widget
+            await pilot.press("h", "e", "l", "l", "o")
+            await pilot.pause()
+            assert input_widget.value == "hello"
+
+    asyncio.run(scenario())
 
 
 def test_app_conversation_query_artifacts_and_shortcuts_ignored_while_typing(
