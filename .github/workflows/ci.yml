@@ -27,7 +27,7 @@ jobs:
           version: "0.14.0"
           enable-cache: true
           python-version: ${{ matrix.python-version }}
-      - run: uv sync --locked
+      - run: uv sync --locked --extra tui
       - run: uv run ruff format --check .
       - run: uv run ruff check .
       - run: uv run mypy .
