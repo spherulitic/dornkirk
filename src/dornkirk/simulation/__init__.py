@@ -4,7 +4,10 @@ This package separates pure scenario, seed, PRNG, dummy-result, and invariant
 models from the application-layer simulation runner. Scenarios are test-only
 and never persisted in real tournament state. The runner uses only normal
 application/proposal operations and supports in-memory repositories or the real
-SQLite repository adapter.
+SQLite repository adapter, including E5 schedule strategies, options,
+explicit as-of rounds, and fixed or derived pairing seeds for Quartile blocks
+and Swiss/KOTH/QOTH draws. Invariants validate persisted plan/schedule and
+as-of provenance.
 """
 
 from dornkirk.simulation.artifacts import (

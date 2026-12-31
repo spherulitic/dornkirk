@@ -12,9 +12,18 @@ numbers fail rather than repeating opponents or returning partial draws.
 King-of-the-Hill and Queen-of-the-Hill are deterministic ranked strategies:
 they require an explicit seed and standings snapshot, apply the shared
 fewest-byes bye rule first, ignore repeat history completely, pair by ranked
-position (adjacent for KOTH; blocks of four 1v3/2v4 for QOTH), and apply the
-shared orientation priority rule with seeded fallback. Both emit structured
-trace events for equal-rank ties, byes, boards, and orientation decisions.
+position (adjacent for KOTH; blocks of four 1v3/2v4 for QOTH with an even
+two-player tail paired together), and apply the shared orientation priority
+rule with seeded fallback. Both emit structured trace events for equal-rank
+ties, byes, boards, and orientation decisions.
+Swiss pairing groups eligible players by points in half-point units (draws
+count half, byes are win-equivalent in the projected standings), processes
+score groups in tsh's default top/bottom order, promotes/floats players from
+adjacent groups, falls back to merging remaining groups and finally the whole
+division, and enforces ``allowed_repeats`` as a hard cap (n means at most n+1
+meetings, never silently exceeded or repaired). Regular Swiss uses the
+requested as-of snapshot; Fontes is regular Swiss projected from an explicit
+earlier as-of round.
 Quartile pairing builds fixed three-round serpentine groups for fields of at
 least eight eligible players, applies deterministic group schedules (including
 fixed byes in groups of five and three-plus-BYE), supports explicit block

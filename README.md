@@ -9,7 +9,8 @@ pane backed by a BYOK OpenAI-compatible model.
 
 ## Status
 
-The headless E1-E4 engine and E6 proposal/confirmation workflow are implemented for
+The deterministic WESPA 0.1 engine (E1-E5), E6 proposal/confirmation workflow, E7
+assistant/BYOK adapter, and E8 optional Textual TUI are implemented for
 `RulesetRef("wespa", "0.1")`. Through the public application API, a headless stdlib CLI,
 and a single SQLite tournament file, a client can:
 
@@ -25,12 +26,17 @@ and a single SQLite tournament file, a client can:
   order and optional first-player orientation, standalone byes/forfeits, and whole-board
   or granular draft edits;
 - generate draft pairings for existing draft rounds through the uniform `pair_round`
-  operation using manual, seeded-random (explicit seed required), or round-robin
-  strategies, with application-facing manual boards using domain `PlayerId` values,
-  deterministic odd-field byes using the tournament default bye spread, structured
-  failure diagnostics that preserve plan/version/audit state, and immutable pairing
-  provenance containing the ruleset, strategy identifier/version, seed, and canonical
-  request snapshot built from `wespa 0.1` standings and started-round history only;
+  operation using manual, seeded-random (explicit seed required), round-robin,
+  King-of-the-Hill (KOTH), Queen-of-the-Hill (QOTH), regular WESPA Swiss, and fixed-group
+  three-round Quartile strategies, with application-facing manual boards using domain
+  `PlayerId` values, explicit per-round `as_of_round` standings snapshots (round 0 =
+  pre-tournament rating seeding with ties broken by the pairing seed), deterministic
+  orientation/fewest-byes bye rules, hard Swiss repeat caps with structured refusal,
+  regular vs Fontes as-of draws in one event, Quartile 8-15 group shapes/schedules/byes
+  with three-round block continuity and atomic refusal of roster/seed/as-of/provenance
+  drift, structured failure diagnostics that preserve plan/version/audit state, and
+  immutable pairing provenance containing the ruleset, strategy identifier/version, seed,
+  canonical request snapshot, and persisted canonical decision trace in audit details;
 - start rounds (freezing the active roster as participants), record actual game scores
   including negative scores and draws, record no-shows as board bye/forfeit pairs with
   default or overridden spreads, and rely on derived `draft`/`in_progress`/`completed`
@@ -147,12 +153,29 @@ and a single SQLite tournament file, a client can:
 
 Remaining limitations:
 
-- The WESPA Swiss pairing algorithm and other future strategies (for example KOTH) are not
-  implemented (E5/future). `pair_round` and plan schedules provide only the baseline
-  manual, seeded-random, and round-robin strategies, and rounds must be created explicitly
-  before pairing; Dornkirk never re-pairs automatically after withdrawals, corrections,
-  repairs, or other event-day changes.
-- Reports/print-quality output and interchange (E9) are not implemented; simulation
+- E5 pairing implements the documented supported `tsh 3.340`-style profile for manual,
+  seeded-random, round-robin, KOTH, QOTH, regular Swiss, and fixed-group Quartile within
+  `wespa 0.1`. Rounds must still be created explicitly before pairing; Dornkirk never
+  re-pairs automatically after withdrawals, corrections, repairs, or other event-day
+  changes. Deliberate deviations and limitations from `tsh 3.340` are documented in
+  [tournament_rules.md](tournament_rules.md) and include: Dornkirk's typed
+  application/plan/CLI control plane is not `tsh` command syntax; round-robin variants
+  are deferred; no `swiss_order`/`top_down_swiss`; no Chew pairing; Fontes is regular
+  Swiss from an explicit earlier `as_of_round` only (no Chew/Fontes scheduling
+  automation); no automatic repeat repair or automatic `allowed_repeats` increase (a new
+  explicit `pair_round` with a higher cap is required); KOTH/QOTH ignore repeat history
+  completely; Quartile requires at least 8 eligible players, never silently regroups, and
+  refuses roster/as-of/seed/provenance drift mid-block; manual bye reassignment or other
+  direct draft edits clear provenance; the pairing trace is persisted in audit details
+  JSON (not a new schema table); schedule `as_of_round` metadata uses the existing
+  `pairing_schedule.options_json` `$dornkirk_schedule_policy` wrapper with schema v4
+  unchanged/no migration; Swiss score groups use points in half-point units; QOTH pairs an
+  even two-player tail after full blocks; and ranking strategies require an explicit
+  integer seed at runtime (the application applies the documented as-of default, round 1
+  → round 0, and plan simulation derives/reuses block seeds when no fixed plan seed is
+  given).
+- Reports/print-quality output and interchange (E9, reference-dependent) are not
+  implemented; simulation
   inspection HTML exists as an artifact, not a final report/interchange suite. The optional
   Textual TUI shell (E8.1-E8.3) is implemented: open/create, structured browsing, fast
   score entry/correction/no-show, conversation pane over E7 `AssistantSession` with
@@ -230,6 +253,7 @@ Run the runnable examples against fresh temporary paths:
 uv run python examples/headless_setup.py /tmp/dornkirk-setup.db
 uv run python examples/headless_tournament.py /tmp/dornkirk-tournament.db
 uv run python examples/pairing.py /tmp/dornkirk-pairing.db
+uv run python examples/e5_pairing.py /tmp/dornkirk-e5-pairing.db
 ```
 
 Run the E4 example plan and scenario through the headless CLI:
@@ -243,6 +267,17 @@ uv run python -m dornkirk.cli run examples/lab_plan.toml examples/lab_scenario.t
   --output /tmp/dornkirk-e4/run
 uv run python -m dornkirk.cli batch examples/lab_plan.toml examples/lab_scenario.toml \
   --seeds 1-3 --output /tmp/dornkirk-e4/batch
+```
+
+Run the E5 example plan (Quartile block, Swiss as-of, KOTH/QOTH options/seeds) through
+the same CLI after executing the direct pairing example:
+
+```sh
+uv run python examples/e5_pairing.py /tmp/dornkirk-e5-pairing.db
+uv run python -m dornkirk.cli prepare examples/e5_plan.toml \
+  --database /tmp/dornkirk-e5-prepared.db
+uv run python -m dornkirk.cli run examples/e5_plan.toml examples/e5_scenario.toml \
+  --output /tmp/dornkirk-e5-run
 ```
 
 ### Textual TUI shell, conversation, score entry, pending review, and artifacts (E8.1-E8.3)
@@ -551,16 +586,35 @@ invalid strategy results raise `PairingError` with structured `diagnostics` (sta
 `DiagnosticCode`, message, and context) for later explanation. Failed attempts write no
 plan, save, version increment, audit entry, or provenance.
 
-Quartile runs in fixed three-round blocks through `pair_round`: a fresh block at round
-`s` uses `QuartileOptions()` or `QuartileOptions(block_start_round=s)` and records its
-resolved block start/offset plus as-of/seed in canonical provenance and audit details.
+KOTH pairs adjacent ranked positions (`1v2`, `3v4`, ...), QOTH pairs blocks of four as
+`1v3, 2v4, 5v7, 6v8, ...` with an even tail of two paired together, and both assign the
+bye first (lowest-ranked eligible player among those with fewest byes) before applying
+the position pattern. Both ignore repeat history completely. Swiss groups players strictly
+by points in half-point units (draws half, byes win-equivalent in standings), processes
+groups in tsh's default top/bottom order with promotion/float/merge/whole-division
+fallback, and enforces `allowed_repeats=n` as a hard cap of `n+1` total meetings; a
+refusal returns structured `no_legal_draw` diagnostics with
+`suggested_action=increase_allowed_repeats` and changes nothing, after which an explicit
+`pair_round` with a larger cap can re-pair the draft. Fontes-style Swiss in the same
+event uses an explicit earlier `as_of_round` (for example `round - 2`), ignoring later
+results. Quartile requires at least 8 eligible players, supports all 8-15 field shapes
+and the fixed group schedules/byes for groups of 4, 5, 6, and 3+BYE, and runs in fixed
+three-round blocks through `pair_round`: a fresh block at round `s` uses
+`QuartileOptions()` or `QuartileOptions(block_start_round=s)` and records its resolved
+block start/offset plus as-of/seed in canonical provenance and audit details.
 Continuation rounds `s+1`/`s+2` require `QuartileOptions(block_start_round=s)`, reuse the
 block-start snapshot and fixed groups regardless of intervening results, and refuse
 atomically on missing/cleared/non-quartile prior provenance, mismatched block metadata or
 as-of/seed/options, roster/status/history drift, out-of-block rounds, or attempts to
 restart/switch strategies over an unfinished block. After `s+2` a fresh block or another
 strategy is allowed; direct draft edits clear provenance and later continuation refuses
-rather than silently regrouping.
+rather than silently regrouping. Every automatic draw's canonical trace is persisted in
+the `round.pair` audit details alongside the snapshot digest, strategy/ruleset/seed/as-of
+metadata (and Quartile block start/offset); audit details for ranking draws expose the
+exact decisions without parsing prose. See [examples/e5_pairing.py](examples/e5_pairing.py)
+for a runnable KOTH/QOTH, Swiss repeat/as-of, and Quartile block example, and
+[examples/e5_plan.toml](examples/e5_plan.toml) /
+[examples/e5_scenario.toml](examples/e5_scenario.toml) for the plan/simulation/CLI form.
 
 ### Tournament plans and preparation (E4.2)
 
@@ -571,12 +625,16 @@ resolver before allocating anything. It creates a setup-stage tournament at stat
 1 with the plan's name, ruleset, planned rounds, default spreads, ordered divisions and
 players (including authored display numbers, details, and WESPA IDs), and resolved
 per-division/per-round pairing-schedule policies as canonical strategy references/options
-JSON. Schedule entries support the baseline strategies plus `king_of_the_hill`,
+JSON. Schedule entries support manual, seeded-random, round-robin, `king_of_the_hill`,
 `queen_of_the_hill`, `swiss` (`allowed_repeats`, optional fixed `seed`), and `quartile`
 (optional `block_start_round`, optional fixed `seed`) in deterministic TOML/JSON, and may
 carry an explicit per-round `as_of_round` so regular Swiss and Fontes-style earlier-snapshot
-Swiss can coexist in one plan. Quartile entries validate block windows (`block_start_round`
-through `+2`) so a three-round block can be scheduled and continued by later rounds.
+Swiss can coexist in one plan. Runtime `pair_round` takes the pairing seed as its separate
+`seed` argument; plan-option `seed` fields are translated by the simulation runner (and a
+fixed plan seed wins over a derived scenario seed for that strategy/round). Quartile
+entries validate block windows (`block_start_round` through `+2`) so a three-round block
+can be scheduled and continued by later rounds; simulation derives unfixed seeds from the
+master seed and reuses the block-start seed for Quartile continuation rounds.
 Tournament, division, and player IDs are allocated once through `IdGenerator` in
 deterministic resolved order; previews reuse those exact IDs on apply, and proposals
 attribute the single audit entry with `proposal_id`. Invalid plans, grouping/schedule
@@ -915,12 +973,14 @@ matching E6 frozen input dataclasses, validating nested/recursive plans, enums, 
 IDs, tuples, mappings, unions, literals, and defaults into typed
 `InvalidOperationInputError` field-path failures without side effects. Tool schemas expose
 optional `const` discriminators (`mode` for rating/explicit grouping; `kind` for
-manual/seeded_random/round_robin/future strategy options) and the decoder also resolves
-strategy-option unions from the sibling `strategy` field, rejecting ambiguous inputs.
+manual/seeded_random/round_robin/king_of_the_hill/queen_of_the_hill/swiss/quartile/future
+strategy options) and the decoder also resolves strategy-option unions from the sibling
+`strategy` field, rejecting ambiguous inputs.
 `bound_json`/`BoundsConfig` enforce deterministic character/item/depth/string limits with
 explicit `TruncationEvent` metadata; `ToolExecutionResult` keeps the raw full engine
 result and an unbounded JSON payload plus a bounded model payload and retrievable
 `result-<n>` full-result handle.
+
 
 ### Grounded assistant sessions (E7.3)
 
@@ -1010,17 +1070,31 @@ Runnable examples:
   two-round tournament with `wespa 0.1`, prints standings, and persists the audit history.
 - [examples/pairing.py](examples/pairing.py) pairs three rounds with manual, seeded-random,
   and round-robin strategies, prints boards/byes, and persists provenance and audit history.
+- [examples/e5_pairing.py](examples/e5_pairing.py) demonstrates KOTH/QOTH ranked pairings,
+  Swiss hard repeat-cap refusal and explicit repeat increase with round-0/positive as-of
+  snapshots, and a fixed three-round Quartile block with bye rotation, then persists the
+  complete event in a `.db` file.
 - [examples/lab_plan.toml](examples/lab_plan.toml) and
   [examples/lab_scenario.toml](examples/lab_scenario.toml) are runnable E4 plan/scenario
-  files demonstrating rating grouping, odd-field byes, all three baseline strategies,
-  scripted results, and dummy results through `python -m dornkirk.cli`.
+  files demonstrating rating grouping, odd-field byes, baseline strategies, scripted
+  results, and dummy results through `python -m dornkirk.cli`.
+- [examples/e5_plan.toml](examples/e5_plan.toml) and
+  [examples/e5_scenario.toml](examples/e5_scenario.toml) are runnable E5 plan/scenario
+  files demonstrating Quartile block rounds, Swiss as-of round 2, KOTH/QOTH with fixed
+  seeds, explicit as-of metadata, effective-plan export, and the `prepare`/`run` CLI path
+  (including `$dornkirk_schedule_policy` storage under schema version 4).
 
 ```sh
 uv run python examples/headless_setup.py /tmp/dornkirk-setup.db
 uv run python examples/headless_tournament.py /tmp/dornkirk-tournament.db
 uv run python examples/pairing.py /tmp/dornkirk-pairing.db
+uv run python examples/e5_pairing.py /tmp/dornkirk-e5-pairing.db
+uv run python -m dornkirk.cli prepare examples/e5_plan.toml \
+  --database /tmp/dornkirk-e5-prepared.db
 uv run python -m dornkirk.cli run examples/lab_plan.toml examples/lab_scenario.toml \
   --output /tmp/dornkirk-e4-example-run
+uv run python -m dornkirk.cli run examples/e5_plan.toml examples/e5_scenario.toml \
+  --output /tmp/dornkirk-e5-example-run
 ```
 
 ### Tournament files and schema
@@ -1051,22 +1125,33 @@ journal mode and foreign keys, so a cleanly closed tournament is one portable fi
 can be copied and reopened; failed writes roll back both state and audit entry, and saves
 against a stale state version are refused.
 
-Schema version 4 remains the current tournament-file schema; E4 simulation artifacts do
-not add or migrate tournament schema tables. A run directory adds `run.json` (schema
+Schema version 4 remains the current tournament-file schema; E4 simulation artifacts and
+E5 pairing/schedule metadata do not add or migrate tournament schema tables. E5 schedule
+`as_of_round` metadata is stored in the existing `pairing_schedule.options_json` column
+using a canonical `$dornkirk_schedule_policy` wrapper only when present; policies without
+as-of metadata keep the historical plain options JSON, and pairing trace lives in the
+existing `audit_entries.details_json` column. A run directory adds `run.json` (schema
 version 1), self-contained `report.html`, and a batch root adds `batch.json` (schema
 version 1) plus `batch_report.html`; the runner writes the real SQLite file only through
 normal application/proposal operations, never by direct writes.
 
 The examples and the end-to-end E1 setup, E2 tournament, E3 pairing, E4 plan/prepare/
-simulation/artifact/batch/CLI, E6 proposal/confirmation, E7 assistant/provider workflows,
-and E8 Textual TUI workflow are exercised by the test suite, including persisted acceptance
-scenarios using real SQLite files. The E8 acceptance test drives the public TUI/controller
-and Textual pilot with a scripted provider and stub artifact opener through browse/query/
-score/correct/pending confirm-reject/stale/offline/generate-next-round/artifact/copy-reopen
-plus architecture/import checks. Unit tests also cover deterministic serialization/HTML
-safety, batch seed parsing/master-seed overrides/failure continuation, CLI prepare/run/batch
-exit codes and output safety, and execution of the E4 example files against temporary
-directories.
+simulation/artifact/batch/CLI, E5 KOTH/QOTH/Swiss/Quartile/as-of/block workflow and plan/
+simulation/CLI profile, E6 proposal/confirmation, E7 assistant/provider workflows, and E8
+Textual TUI workflow are exercised by the test suite, including persisted acceptance
+scenarios using real SQLite files. The E5 acceptance test covers real-SQLite KOTH/QOTH
+bye-first/ranked/orientation/repeat-ignoring draws, Swiss score groups/hard repeat
+refusal/explicit increased-cap re-pairing/promotion/fallback/regular-vs-Fontes as-of
+snapshots, Quartile 8-15 shapes/fixed schedules/byes/continuation/atomic refusals/fresh
+block and strategy switch, manual bye reassignment/provenance clearing, deterministic
+replay/audit trace/copy-reopen equality, E5 plan/schedule/prepare/simulation/CLI evidence,
+architecture/import boundaries, schema-v4 checks, and example execution. The E8 acceptance
+test drives the public TUI/controller and Textual pilot with a scripted provider and stub
+artifact opener through browse/query/score/correct/pending confirm-reject/stale/offline/
+generate-next-round/artifact/copy-reopen plus architecture/import checks. Unit tests also
+cover deterministic serialization/HTML safety, batch seed parsing/master-seed overrides/
+failure continuation, CLI prepare/run/batch exit codes and output safety, and execution of
+the E4/E5 example files against temporary directories.
 
 ## Architecture
 
