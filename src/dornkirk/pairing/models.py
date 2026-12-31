@@ -7,6 +7,7 @@ diagnostics instead of exceptions.
 """
 
 from dataclasses import dataclass, field
+from typing import ClassVar, Literal
 
 from dornkirk.pairing.diagnostics import Diagnostic
 
@@ -85,16 +86,21 @@ class ManualOptions:
 
     boards: tuple[ManualBoard, ...] = ()
     byes: tuple[PlayerId, ...] = ()
+    kind: ClassVar[Literal["manual"]] = "manual"
 
 
 @dataclass(frozen=True, slots=True)
 class SeededRandomOptions:
     """Typed options for seeded random pairing (no additional options)."""
 
+    kind: ClassVar[Literal["seeded_random"]] = "seeded_random"
+
 
 @dataclass(frozen=True, slots=True)
 class RoundRobinOptions:
     """Typed options for deterministic round-robin pairing."""
+
+    kind: ClassVar[Literal["round_robin"]] = "round_robin"
 
 
 type PairingOptions = ManualOptions | SeededRandomOptions | RoundRobinOptions

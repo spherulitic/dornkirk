@@ -67,6 +67,14 @@ and a single SQLite tournament file, a client can:
   blocking valid items, and execution commits each accepted item atomically in order with
   its own version increment, audit entry, and `group_id`/item metadata (partial independent
   semantics, no group rollback or silent replanning);
+- expose registry-derived assistant tools through `dornkirk.assistant`: all 42 registered
+  operations are generated deterministically as 6 read-only `query_<operation>` and 36
+  pending-only `propose_<operation>` tools plus four deterministic reference-resolution
+  tools, with schema/type-driven JSON decoding into the frozen E6 input contracts,
+  discriminator/context handling for pairing and E4 plan option unions, bounded
+  deterministic JSON tool results with explicit truncation metadata and retrievable full
+  results, and an offline scripted/fake provider. No confirm/execute, raw SQL, shell,
+  filesystem, network, or provider-SDK tool is exposed;
 - close, copy, and reopen the SQLite tournament file without losing tournament state,
   pairing provenance, standings inputs, or audit history;
 - run the E4 deterministic simulation lab over any valid plan/scenario: `SimulationRunner`
@@ -87,10 +95,11 @@ Remaining limitations:
   manual, seeded-random, and round-robin strategies, and rounds must be created explicitly
   before pairing; Dornkirk never re-pairs automatically after withdrawals, corrections,
   repairs, or other event-day changes.
-- Reports/print-quality output and interchange (E9), the Textual TUI (E8), and the
-  LLM/assistant provider and tool loop (E7.2-E7.4) are not implemented. Sequential proposal
-  groups (E7.1) are available on `ProposalClient`; the auto-confirm confirmation handler
-  is the shared mechanism used by the E4 simulation runner and future automated/assistant
+- Reports/print-quality output and interchange (E9), the Textual TUI (E8), and the live
+  assistant session/provider work (E7.3-E7.4) are not implemented. The provider-independent
+  E7.2 assistant core (tool catalog, JSON decoder, bounded result runtime, scripted
+  provider, and reference tools) is implemented; the auto-confirm confirmation handler is
+  the shared mechanism used by the E4 simulation runner and future automated/assistant
   clients.
 - The E4 simulation lab is test-only: `prepare` is the real-life setup step and its plan
   provenance/schedule live in the real tournament database, while simulation scenarios
@@ -568,6 +577,26 @@ group/item IDs. Single-proposal `ProposalClient` behavior remains unchanged.
 No additional schema migration is needed for E6 proposals or E7.1 groups: plan persistence
 uses schema version 4, and proposal/group identity still lives in the existing audit
 details column.
+
+### Assistant tool catalog and bounded results (E7.2)
+
+`dornkirk.assistant` provides a provider-independent, non-streaming chat-plus-tools
+boundary (`Provider`, `CompletionRequest`, `AssistantTurn`, `ToolCall`, `ToolDefinition`,
+`ToolResultMessage`, usage/finish metadata) with an offline `ScriptedProvider` (`FakeProvider`).
+`ToolRuntime` wraps only a `ProposalClient` with an assistant `RequestContext`; it exposes
+generated query/proposal tools and deterministic reference tools (`resolve_division`,
+`resolve_player`, `list_division_candidates`, `list_player_candidates`) and never confirms
+or executes proposals. `decode_operation_input` converts JSON tool arguments into the
+matching E6 frozen input dataclasses, validating nested/recursive plans, enums, UUID/domain
+IDs, tuples, mappings, unions, literals, and defaults into typed
+`InvalidOperationInputError` field-path failures without side effects. Tool schemas expose
+optional `const` discriminators (`mode` for rating/explicit grouping; `kind` for
+manual/seeded_random/round_robin/future strategy options) and the decoder also resolves
+strategy-option unions from the sibling `strategy` field, rejecting ambiguous inputs.
+`bound_json`/`BoundsConfig` enforce deterministic character/item/depth/string limits with
+explicit `TruncationEvent` metadata; `ToolExecutionResult` keeps the raw full engine
+result and an unbounded JSON payload plus a bounded model payload and retrievable
+`result-<n>` full-result handle.
 
 Runnable examples:
 

@@ -265,6 +265,7 @@ class ManualOptions:
 
     boards: tuple[ManualBoard, ...] = ()
     byes: tuple[str, ...] = ()
+    kind: ClassVar[Literal["manual"]] = "manual"
 
     def __post_init__(self) -> None:
         raw_boards: object = self.boards
@@ -292,6 +293,7 @@ class SeededRandomOptions:
     """Seeded-random pairing options; ``None`` lets execution derive a seed."""
 
     seed: int | None = None
+    kind: ClassVar[Literal["seeded_random"]] = "seeded_random"
 
     def __post_init__(self) -> None:
         if self.seed is not None:
@@ -301,6 +303,8 @@ class SeededRandomOptions:
 @dataclass(frozen=True, slots=True)
 class RoundRobinOptions:
     """Round-robin pairing options (no additional options are supported)."""
+
+    kind: ClassVar[Literal["round_robin"]] = "round_robin"
 
 
 type PlanOptionValue = (
@@ -359,6 +363,7 @@ class FutureStrategyOptions:
     """
 
     values: Mapping[str, PlanOptionValue] = field(default_factory=_empty_option_mapping)
+    kind: ClassVar[Literal["future"]] = "future"
 
     def __post_init__(self) -> None:
         if not isinstance(self.values, Mapping):

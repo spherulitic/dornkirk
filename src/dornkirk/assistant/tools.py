@@ -1,0 +1,243 @@
+"""Registry-derived assistant tool catalog and deterministic reference tools.
+
+Every registered E6 query becomes one read-only ``query_<operation>`` tool and
+every registered mutation becomes one ``propose_<operation>`` tool that creates a
+pending proposal only. There is deliberately no confirm/execute, raw SQL,
+filesystem, shell, or network tool. Tool names, ordering, descriptions, and input
+schemas are deterministic functions of the registry and shared schemas.
+"""
+
+from collections.abc import Iterator
+from dataclasses import dataclass
+
+from dornkirk.application.registry import (
+    OPERATION_REGISTRY,
+    OperationEntry,
+    OperationKind,
+    OperationRegistry,
+)
+from dornkirk.application.schemas import input_schema, schema_for_type
+from dornkirk.assistant.errors import UnknownToolError
+from dornkirk.assistant.protocol import ToolDefinition, ToolKind
+from dornkirk.domain.ids import DivisionId
+
+RESOLVE_DIVISION_TOOL = "resolve_division"
+RESOLVE_PLAYER_TOOL = "resolve_player"
+LIST_DIVISION_CANDIDATES_TOOL = "list_division_candidates"
+LIST_PLAYER_CANDIDATES_TOOL = "list_player_candidates"
+
+
+@dataclass(frozen=True, slots=True)
+class ResolveDivisionToolInput:
+    """Arguments for the deterministic division reference tool."""
+
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvePlayerToolInput:
+    """Arguments for the deterministic player reference tool."""
+
+    name: str | None = None
+    display_number: int | None = None
+    division_id: DivisionId | None = None
+    division_name: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ListDivisionCandidatesInput:
+    """Arguments for the division candidate-listing tool (none)."""
+
+
+@dataclass(frozen=True, slots=True)
+class ListPlayerCandidatesInput:
+    """Arguments for the player candidate-listing tool."""
+
+    division_id: DivisionId | None = None
+
+
+def query_tool_name(operation: str) -> str:
+    """Return the stable read-only query tool name for an operation."""
+    return f"query_{operation}"
+
+
+def proposal_tool_name(operation: str) -> str:
+    """Return the stable pending-proposal tool name for a mutation."""
+    return f"propose_{operation}"
+
+
+def _precondition_text(entry: OperationEntry) -> str:
+    names = ", ".join(precondition.name for precondition in entry.preconditions)
+    return f" Preconditions: {names}." if names else ""
+
+
+def _query_tool(entry: OperationEntry) -> ToolDefinition:
+    description = (
+        f"Read-only query for operation '{entry.name}': {entry.description}"
+        f"{_precondition_text(entry)}"
+    )
+    return ToolDefinition(
+        name=query_tool_name(entry.name),
+        description=description,
+        input_schema=input_schema(entry),
+        kind=ToolKind.QUERY,
+        operation=entry.name,
+    )
+
+
+def _proposal_tool(entry: OperationEntry) -> ToolDefinition:
+    description = (
+        f"Create a pending proposal for operation '{entry.name}'. "
+        f"This tool never confirms or executes the proposal: {entry.description}"
+        f" Confirmation policy: {entry.confirmation_policy.value}."
+        f"{_precondition_text(entry)}"
+    )
+    return ToolDefinition(
+        name=proposal_tool_name(entry.name),
+        description=description,
+        input_schema=input_schema(entry),
+        kind=ToolKind.PROPOSAL,
+        operation=entry.name,
+    )
+
+
+def _reference_tools() -> tuple[ToolDefinition, ...]:
+    resolve_player_schema = schema_for_type(ResolvePlayerToolInput)
+    resolve_player_schema["anyOf"] = [
+        {"required": ["name"]},
+        {"required": ["display_number"]},
+    ]
+    return (
+        ToolDefinition(
+            name=RESOLVE_DIVISION_TOOL,
+            description=(
+                "Resolve one division by case-insensitive exact name using the engine's "
+                "reference helper. Returns found, not_found, or ambiguous with candidates; "
+                "never guesses between matches."
+            ),
+            input_schema=schema_for_type(ResolveDivisionToolInput),
+            kind=ToolKind.REFERENCE,
+        ),
+        ToolDefinition(
+            name=RESOLVE_PLAYER_TOOL,
+            description=(
+                "Resolve one player by exact engine-owned name matching and/or division-local "
+                "display number, optionally scoped by division_id or division_name. Returns "
+                "found, not_found, or ambiguous with structured candidates."
+            ),
+            input_schema=resolve_player_schema,
+            kind=ToolKind.REFERENCE,
+        ),
+        ToolDefinition(
+            name=LIST_DIVISION_CANDIDATES_TOOL,
+            description=(
+                "List all divisions in deterministic display order with their stable IDs."
+            ),
+            input_schema=schema_for_type(ListDivisionCandidatesInput),
+            kind=ToolKind.REFERENCE,
+        ),
+        ToolDefinition(
+            name=LIST_PLAYER_CANDIDATES_TOOL,
+            description=(
+                "List player candidates in deterministic tournament order, optionally "
+                "restricted to one division_id."
+            ),
+            input_schema=schema_for_type(ListPlayerCandidatesInput),
+            kind=ToolKind.REFERENCE,
+        ),
+    )
+
+
+def generate_tools(registry: OperationRegistry = OPERATION_REGISTRY) -> tuple[ToolDefinition, ...]:
+    """Generate the complete deterministic tool tuple from a registry."""
+    generated: list[ToolDefinition] = []
+    for entry in registry.entries:
+        if entry.kind is OperationKind.QUERY:
+            generated.append(_query_tool(entry))
+        else:
+            generated.append(_proposal_tool(entry))
+    generated.extend(_reference_tools())
+    return tuple(sorted(generated, key=lambda tool: tool.name))
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCatalog:
+    """Deterministic immutable collection of assistant tool definitions."""
+
+    tools: tuple[ToolDefinition, ...]
+
+    def __post_init__(self) -> None:
+        ordered = tuple(sorted(self.tools, key=lambda tool: tool.name))
+        names = [tool.name for tool in ordered]
+        if len(set(names)) != len(names):
+            duplicates = sorted({name for name in names if names.count(name) > 1})
+            raise ValueError(f"duplicate tool name(s): {', '.join(duplicates)}")
+        object.__setattr__(self, "tools", ordered)
+
+    @classmethod
+    def from_registry(cls, registry: OperationRegistry = OPERATION_REGISTRY) -> "ToolCatalog":
+        """Build a catalog from all entries in ``registry`` plus reference tools."""
+        return cls(generate_tools(registry))
+
+    def get(self, name: str) -> ToolDefinition:
+        """Return one tool definition or raise :class:`UnknownToolError`."""
+        for tool in self.tools:
+            if tool.name == name:
+                return tool
+        raise UnknownToolError(name)
+
+    def names(self) -> tuple[str, ...]:
+        """Return all tool names in deterministic sorted order."""
+        return tuple(tool.name for tool in self.tools)
+
+    def list_tools(self, kind: ToolKind | None = None) -> tuple[ToolDefinition, ...]:
+        """Return tools in deterministic order, optionally filtered by kind."""
+        if kind is None:
+            return self.tools
+        return tuple(tool for tool in self.tools if tool.kind is kind)
+
+    @property
+    def query_tools(self) -> tuple[ToolDefinition, ...]:
+        """Read-only registry query tools in deterministic order."""
+        return self.list_tools(ToolKind.QUERY)
+
+    @property
+    def proposal_tools(self) -> tuple[ToolDefinition, ...]:
+        """Pending-proposal registry tools in deterministic order."""
+        return self.list_tools(ToolKind.PROPOSAL)
+
+    @property
+    def reference_tools(self) -> tuple[ToolDefinition, ...]:
+        """Deterministic reference-resolution tools in deterministic order."""
+        return self.list_tools(ToolKind.REFERENCE)
+
+    def __iter__(self) -> Iterator[ToolDefinition]:
+        return iter(self.tools)
+
+    def __len__(self) -> int:
+        return len(self.tools)
+
+    def __contains__(self, name: object) -> bool:
+        return isinstance(name, str) and any(tool.name == name for tool in self.tools)
+
+
+def default_tool_catalog(registry: OperationRegistry = OPERATION_REGISTRY) -> ToolCatalog:
+    """Return the catalog derived from ``registry`` and the E6 reference tools."""
+    return ToolCatalog.from_registry(registry)
+
+
+__all__ = [
+    "LIST_DIVISION_CANDIDATES_TOOL",
+    "LIST_PLAYER_CANDIDATES_TOOL",
+    "RESOLVE_DIVISION_TOOL",
+    "RESOLVE_PLAYER_TOOL",
+    "ListDivisionCandidatesInput",
+    "ListPlayerCandidatesInput",
+    "ResolveDivisionToolInput",
+    "ResolvePlayerToolInput",
+    "ToolCatalog",
+    "default_tool_catalog",
+    "generate_tools",
+    "proposal_tool_name",
+    "query_tool_name",
+]

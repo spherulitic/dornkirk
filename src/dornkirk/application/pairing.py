@@ -1,7 +1,7 @@
 """Application-facing pairing options and tournament-to-pairing projection."""
 
 from dataclasses import dataclass
-from typing import cast
+from typing import ClassVar, Literal, cast
 
 import dornkirk.pairing as pairing_api
 from dornkirk.application.errors import PairingError
@@ -57,6 +57,7 @@ class ManualOptions:
 
     boards: tuple[ManualBoard, ...] = ()
     byes: tuple[PlayerId, ...] = ()
+    kind: ClassVar[Literal["manual"]] = "manual"
 
 
 type PairingOptions = ManualOptions | SeededRandomOptions | RoundRobinOptions
