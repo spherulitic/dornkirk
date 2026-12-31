@@ -23,10 +23,14 @@ from dornkirk.domain.errors import (
 )
 from dornkirk.domain.ids import DivisionId, PlayerId, TournamentId
 from dornkirk.domain.plan import (
+    SCHEDULE_POLICY_WRAPPER_KEY,
+    SCHEDULE_POLICY_WRAPPER_VERSION,
     DivisionPairingSchedule,
     PreparedPlan,
     RoundPairingPolicy,
     TournamentPlanRecord,
+    decode_schedule_policy_options,
+    encode_schedule_policy_options,
 )
 from dornkirk.domain.round import (
     Board,
@@ -50,6 +54,8 @@ from dornkirk.domain.tournament import (
 )
 
 __all__ = [
+    "SCHEDULE_POLICY_WRAPPER_KEY",
+    "SCHEDULE_POLICY_WRAPPER_VERSION",
     "Board",
     "BoardNotFoundError",
     "BoardOutcome",
@@ -92,4 +98,6 @@ __all__ = [
     "TournamentNotReadyError",
     "TournamentPlanRecord",
     "TournamentStatus",
+    "decode_schedule_policy_options",
+    "encode_schedule_policy_options",
 ]

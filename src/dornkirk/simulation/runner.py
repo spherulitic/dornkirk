@@ -14,8 +14,10 @@ planned round through proposal operations only:
   invariants are checked;
 * scripted overrides take precedence over deterministic dummy results; manual
   plan options are resolved from plan-local player keys to domain player IDs
-  using the prepared/effective plan mapping; seeded-random policies with a fixed
-  plan seed use that seed, otherwise a master-seed-derived seed is used;
+  using the prepared/effective plan mapping; seeded pairing policies (seeded
+  random and ranking strategies) with a fixed plan seed use that seed, otherwise
+  a master-seed-derived seed is used and recorded (Quartile block continuations
+  derive from their block-start round so all rounds in a block share one seed);
 * every mutation runs through ``ProposalClient`` with a deterministic proposal
   ID, deterministic IDs/clock, ``ChangeSource.AUTOMATED`` attribution, and
   ``AutoConfirmHandler`` (``CONFIRM`` policy operations therefore always ask
@@ -66,6 +68,9 @@ from dornkirk.application import (
     TournamentService,
 )
 from dornkirk.application.pairing import (
+    KingOfTheHillOptions as AppKingOfTheHillOptions,
+)
+from dornkirk.application.pairing import (
     ManualBoard as AppManualBoard,
 )
 from dornkirk.application.pairing import (
@@ -75,10 +80,19 @@ from dornkirk.application.pairing import (
     PairingOptions,
 )
 from dornkirk.application.pairing import (
+    QuartileOptions as AppQuartileOptions,
+)
+from dornkirk.application.pairing import (
+    QueenOfTheHillOptions as AppQueenOfTheHillOptions,
+)
+from dornkirk.application.pairing import (
     RoundRobinOptions as AppRoundRobinOptions,
 )
 from dornkirk.application.pairing import (
     SeededRandomOptions as AppSeededRandomOptions,
+)
+from dornkirk.application.pairing import (
+    SwissOptions as AppSwissOptions,
 )
 from dornkirk.application.plan import options_from_canonical_json
 from dornkirk.domain import (
@@ -119,9 +133,13 @@ from dornkirk.tournament_plan import (
     plan_digest,
     resolve_plan,
 )
+from dornkirk.tournament_plan import KingOfTheHillOptions as PlanKingOfTheHillOptions
 from dornkirk.tournament_plan import ManualOptions as PlanManualOptions
+from dornkirk.tournament_plan import QuartileOptions as PlanQuartileOptions
+from dornkirk.tournament_plan import QueenOfTheHillOptions as PlanQueenOfTheHillOptions
 from dornkirk.tournament_plan import RoundRobinOptions as PlanRoundRobinOptions
 from dornkirk.tournament_plan import SeededRandomOptions as PlanSeededRandomOptions
+from dornkirk.tournament_plan import SwissOptions as PlanSwissOptions
 
 __all__ = [
     "SIMULATION_ACTOR",
@@ -254,7 +272,7 @@ class ExecutedProposalRecord:
 
 @dataclass(frozen=True, slots=True)
 class PairingSeedRecord:
-    """Actual seed used by one seeded-random pairing policy execution."""
+    """Actual seed used by one seeded pairing policy execution."""
 
     division_key: str
     round_number: int
@@ -691,6 +709,62 @@ class _RunSession:
         )
         return result
 
+    def _seeded_policy_result(
+        self,
+        *,
+        strategy: PairingStrategyRef,
+        translated_options: PairingOptions,
+        division_key: str,
+        round_number: int,
+        strategy_identifier: str,
+        strategy_version: str,
+        fixed_seed: int | None,
+        seed_round: int,
+    ) -> tuple[PairingStrategyRef, PairingOptions, int, str]:
+        if fixed_seed is not None:
+            if isinstance(fixed_seed, bool) or not isinstance(fixed_seed, int):
+                diagnostic = Diagnostic(
+                    code=DiagnosticCode.INVALID_SEED,
+                    message="Seed must be an integer or None.",
+                    context={"seed": str(fixed_seed)},
+                )
+                self._abort_exception(
+                    phase=SimulationPhase.PAIRING,
+                    operation="pair_round",
+                    exc=PairingError((diagnostic,)),
+                    division_key=division_key,
+                    round_number=round_number,
+                    extra_context={
+                        "strategy": strategy_identifier,
+                        "strategy_version": strategy_version,
+                    },
+                )
+            actual_seed = fixed_seed
+            seed_source = PairingSeedSource.PLAN
+        else:
+            actual_seed = derive_pairing_seed(
+                self.scenario.master_seed,
+                division_key,
+                seed_round,
+            )
+            seed_source = PairingSeedSource.DERIVED
+        self.pairing_seeds.append(
+            PairingSeedRecord(
+                division_key=division_key,
+                round_number=round_number,
+                strategy_identifier=strategy_identifier,
+                strategy_version=strategy_version,
+                seed=actual_seed,
+                source=seed_source,
+            )
+        )
+        return (
+            strategy,
+            translated_options,
+            actual_seed,
+            seed_source.value,
+        )
+
     def _translate_policy(
         self,
         *,
@@ -760,36 +834,86 @@ class _RunSession:
                 None,
             )
         if isinstance(options, PlanSeededRandomOptions):
-            if options.seed is not None:
-                actual_seed = options.seed
-                seed_source = PairingSeedSource.PLAN
-            else:
-                actual_seed = derive_pairing_seed(
-                    self.scenario.master_seed,
-                    division_key,
-                    round_number,
-                )
-                seed_source = PairingSeedSource.DERIVED
-            self.pairing_seeds.append(
-                PairingSeedRecord(
-                    division_key=division_key,
-                    round_number=round_number,
-                    strategy_identifier=strategy_identifier,
-                    strategy_version=strategy_version,
-                    seed=actual_seed,
-                    source=seed_source,
-                )
+            return self._seeded_policy_result(
+                strategy=strategy,
+                translated_options=AppSeededRandomOptions(),
+                division_key=division_key,
+                round_number=round_number,
+                strategy_identifier=strategy_identifier,
+                strategy_version=strategy_version,
+                fixed_seed=options.seed,
+                seed_round=round_number,
             )
-            return (
-                strategy,
-                AppSeededRandomOptions(),
-                actual_seed,
-                seed_source.value,
+        if isinstance(options, PlanKingOfTheHillOptions):
+            return self._seeded_policy_result(
+                strategy=strategy,
+                translated_options=AppKingOfTheHillOptions(),
+                division_key=division_key,
+                round_number=round_number,
+                strategy_identifier=strategy_identifier,
+                strategy_version=strategy_version,
+                fixed_seed=options.seed,
+                seed_round=round_number,
+            )
+        if isinstance(options, PlanQueenOfTheHillOptions):
+            return self._seeded_policy_result(
+                strategy=strategy,
+                translated_options=AppQueenOfTheHillOptions(),
+                division_key=division_key,
+                round_number=round_number,
+                strategy_identifier=strategy_identifier,
+                strategy_version=strategy_version,
+                fixed_seed=options.seed,
+                seed_round=round_number,
+            )
+        if isinstance(options, PlanSwissOptions):
+            return self._seeded_policy_result(
+                strategy=strategy,
+                translated_options=AppSwissOptions(
+                    allowed_repeats=options.allowed_repeats,
+                ),
+                division_key=division_key,
+                round_number=round_number,
+                strategy_identifier=strategy_identifier,
+                strategy_version=strategy_version,
+                fixed_seed=options.seed,
+                seed_round=round_number,
+            )
+        if isinstance(options, PlanQuartileOptions):
+            block_start = options.block_start_round
+            seed_round = (
+                block_start
+                if block_start is not None and block_start <= round_number
+                else round_number
+            )
+            return self._seeded_policy_result(
+                strategy=strategy,
+                translated_options=AppQuartileOptions(
+                    block_start_round=options.block_start_round,
+                ),
+                division_key=division_key,
+                round_number=round_number,
+                strategy_identifier=strategy_identifier,
+                strategy_version=strategy_version,
+                fixed_seed=options.seed,
+                seed_round=seed_round,
             )
         if isinstance(options, PlanRoundRobinOptions):
             return (strategy, AppRoundRobinOptions(), None, None)
         if isinstance(options, FutureStrategyOptions):
-            supported = tuple(sorted({"manual", "round_robin", "seeded_random"}))
+            supported = tuple(
+                sorted(
+                    {
+                        "manual",
+                        "round_robin",
+                        "seeded_random",
+                        "king_of_the_hill",
+                        "queen_of_the_hill",
+                        "swiss",
+                        "quartile",
+                    }
+                )
+            )
             diagnostic = Diagnostic(
                 code=DiagnosticCode.UNSUPPORTED_STRATEGY,
                 message=(
@@ -1009,6 +1133,7 @@ class _RunSession:
                 strategy=strategy,
                 options=translated_options,
                 seed=actual_seed,
+                as_of_round=policy.as_of_round,
             ),
             phase=SimulationPhase.PAIRING,
             division_key=division_key,

@@ -1,4 +1,5 @@
 import hashlib
+import json
 from dataclasses import FrozenInstanceError, replace
 from uuid import UUID
 
@@ -437,3 +438,60 @@ def test_complete_and_reopen_preserve_plan_metadata() -> None:
     assert tournament.status is TournamentStatus.IN_PROGRESS
     assert tournament.prepared_plan == prepared
     assert tournament.pairing_schedule == schedule
+
+
+def test_round_pairing_policy_as_of_and_canonical_wrapper_helpers() -> None:
+    from dornkirk.domain import (
+        SCHEDULE_POLICY_WRAPPER_KEY,
+        decode_schedule_policy_options,
+        encode_schedule_policy_options,
+    )
+
+    plain = encode_schedule_policy_options(' {"seed": 42} ', None)
+    assert plain == '{"seed":42}'
+    assert decode_schedule_policy_options(plain) == ('{"seed":42}', None)
+
+    wrapped = encode_schedule_policy_options(' {"seed": 42} ', 2)
+    payload = json.loads(wrapped)
+    assert payload == {
+        SCHEDULE_POLICY_WRAPPER_KEY: {
+            "as_of_round": 2,
+            "options": {"seed": 42},
+            "version": 1,
+        }
+    }
+    assert decode_schedule_policy_options(wrapped) == ('{"seed":42}', 2)
+    assert encode_schedule_policy_options('{"seed":42}', 2) == wrapped
+
+    policy = RoundPairingPolicy(3, "swiss", "1", '{"allowed_repeats":1}', as_of_round=2)
+    assert policy.as_of_round == 2
+    assert policy == RoundPairingPolicy(
+        3,
+        "swiss",
+        "1",
+        '{"allowed_repeats":1}',
+        as_of_round=2,
+    )
+    assert hash(policy) == hash(
+        RoundPairingPolicy(
+            3,
+            "swiss",
+            "1",
+            '{"allowed_repeats":1}',
+            as_of_round=2,
+        )
+    )
+
+    for bad_as_of in (-1, True, "2"):
+        with pytest.raises(InvalidValueError, match="as_of_round"):
+            RoundPairingPolicy(1, "swiss", "1", "{}", as_of_round=bad_as_of)  # type: ignore[arg-type]
+
+    for raw in (
+        '{"$dornkirk_schedule_policy":{"version":2,"as_of_round":1,"options":{}}}',
+        '{"$dornkirk_schedule_policy":{"version":1,"as_of_round":-1,"options":{}}}',
+        '{"$dornkirk_schedule_policy":{"version":1,"as_of_round":1,"options":[]}}',
+        '{"$dornkirk_schedule_policy":{"version":1,"as_of_round":1,"options":{},"extra":1}}',
+        '{"$dornkirk_schedule_policy":{},"other":true}',
+    ):
+        with pytest.raises(InvalidValueError, match="options_json"):
+            decode_schedule_policy_options(raw)

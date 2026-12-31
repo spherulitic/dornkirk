@@ -16,6 +16,7 @@ from dornkirk.tournament_plan.grouping import (
 from dornkirk.tournament_plan.models import (
     MANUAL_STRATEGY,
     ManualOptions,
+    QuartileOptions,
     StrategyOptions,
     StrategyRef,
     TournamentPlan,
@@ -29,6 +30,7 @@ class ResolvedRoundPolicy:
     round_number: int
     strategy: StrategyRef
     options: StrategyOptions
+    as_of_round: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,7 +174,7 @@ def resolve_schedule(
     """
     divisions_by_key = grouping.divisions_by_key
     division_keys = tuple(division.key for division in grouping.divisions)
-    policies: dict[tuple[str, int], tuple[int, StrategyRef, StrategyOptions]] = {}
+    policies: dict[tuple[str, int], tuple[int, StrategyRef, StrategyOptions, int | None]] = {}
 
     for entry_index, entry in enumerate(plan.schedule.entries):
         entry_path = f"schedule[{entry_index}]"
@@ -186,6 +188,25 @@ def resolve_schedule(
                 )
             target_keys = (entry.division_key,)
         selected_rounds = entry.rounds.resolve(plan.planned_rounds, path=f"{entry_path}.rounds")
+        if entry.as_of_round is not None:
+            for round_number in selected_rounds:
+                if entry.as_of_round >= round_number:
+                    raise PlanValidationError(
+                        f"{entry_path}.as_of_round",
+                        f"as_of_round {entry.as_of_round} must be less than round {round_number}",
+                    )
+        if isinstance(entry.options, QuartileOptions) and (
+            entry.options.block_start_round is not None
+        ):
+            block_start = entry.options.block_start_round
+            for round_number in selected_rounds:
+                if round_number < block_start or round_number > block_start + 2:
+                    raise PlanValidationError(
+                        f"{entry_path}.options.block_start_round",
+                        f"round {round_number} is outside the Quartile three-round block "
+                        f"starting at round {block_start} (rounds {block_start}, "
+                        f"{block_start + 1}, {block_start + 2})",
+                    )
         for division_key in target_keys:
             division = divisions_by_key[division_key]
             if isinstance(entry.options, ManualOptions) and entry.strategy == MANUAL_STRATEGY:
@@ -199,7 +220,12 @@ def resolve_schedule(
                         f"schedule entry overlaps division '{division_key}' round "
                         f"{round_number} already covered by schedule[{previous_entry}]",
                     )
-                policies[cell] = (entry_index, entry.strategy, entry.options)
+                policies[cell] = (
+                    entry_index,
+                    entry.strategy,
+                    entry.options,
+                    entry.as_of_round,
+                )
 
     gaps: list[tuple[str, int]] = [
         (division_key, round_number)
@@ -221,12 +247,13 @@ def resolve_schedule(
     for division_key in division_keys:
         round_policies: list[ResolvedRoundPolicy] = []
         for round_number in range(1, plan.planned_rounds + 1):
-            _, strategy, options = policies[(division_key, round_number)]
+            _, strategy, options, as_of_round = policies[(division_key, round_number)]
             round_policies.append(
                 ResolvedRoundPolicy(
                     round_number=round_number,
                     strategy=strategy,
                     options=options,
+                    as_of_round=as_of_round,
                 )
             )
         resolved.append(

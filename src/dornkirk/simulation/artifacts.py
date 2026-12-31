@@ -235,6 +235,7 @@ def _resolved_plan_mapping(plan: TournamentPlan) -> JsonObject:
                     "round_number": policy.round_number,
                     "strategy_identifier": policy.strategy.identifier,
                     "strategy_version": policy.strategy.version,
+                    "as_of_round": policy.as_of_round,
                     "options": _options_json_value(options_to_canonical_json(policy.options)),
                 }
             )
@@ -333,6 +334,7 @@ def _schedule_mapping(tournament: Tournament | None) -> list[JsonValue]:
                     "round_number": policy.round_number,
                     "strategy_identifier": policy.strategy_identifier,
                     "strategy_version": policy.strategy_version,
+                    "as_of_round": policy.as_of_round,
                     "options": artifact_json_value(json.loads(policy.options_json)),
                 }
             )
@@ -1015,13 +1017,14 @@ def _render_plan(artifact: Mapping[str, object]) -> str:
                                 policy.get("round_number"),
                                 policy.get("strategy_identifier"),
                                 policy.get("strategy_version"),
+                                policy.get("as_of_round"),
                                 policy.get("options"),
                             ]
                         )
             parts.append("<h3>Planned schedule defaults</h3>")
             parts.append(
                 _table(
-                    ["Division", "Round", "Strategy", "Version", "Options"],
+                    ["Division", "Round", "Strategy", "Version", "As-of round", "Options"],
                     schedule_rows,
                 )
             )
@@ -1283,7 +1286,7 @@ def _render_audit_and_provenance(artifact: Mapping[str, object]) -> str:
                 )
             )
         else:
-            parts.append('<p class="small">No seeded-random pairing seeds were used.</p>')
+            parts.append('<p class="small">No pairing seeds were used.</p>')
         dummy_results = seeds.get("dummy_results")
         if isinstance(dummy_results, list) and dummy_results:
             dummy_rows = [

@@ -57,6 +57,19 @@ def _bool_value(value: object, path: str, label: str = "value") -> bool:
     return value
 
 
+def _non_negative_int(value: object, path: str, label: str = "value") -> int:
+    integer = _int_value(value, path, label)
+    if integer < 0:
+        raise _validation_error(path, f"{label} must be a non-negative integer")
+    return integer
+
+
+def _optional_int(value: object, path: str, label: str = "value") -> int | None:
+    if value is None:
+        return None
+    return _int_value(value, path, label)
+
+
 @dataclass(frozen=True, slots=True)
 class RulesetRef:
     """Ruleset identifier and version governing the planned tournament."""
@@ -92,6 +105,10 @@ class StrategyRef:
 MANUAL_STRATEGY = StrategyRef("manual", "1")
 SEEDED_RANDOM_STRATEGY = StrategyRef("seeded_random", "1")
 ROUND_ROBIN_STRATEGY = StrategyRef("round_robin", "1")
+KING_OF_THE_HILL_STRATEGY = StrategyRef("king_of_the_hill", "1")
+QUEEN_OF_THE_HILL_STRATEGY = StrategyRef("queen_of_the_hill", "1")
+SWISS_STRATEGY = StrategyRef("swiss", "1")
+QUARTILE_STRATEGY = StrategyRef("quartile", "1")
 
 
 @dataclass(frozen=True, slots=True)
@@ -307,6 +324,87 @@ class RoundRobinOptions:
     kind: ClassVar[Literal["round_robin"]] = "round_robin"
 
 
+@dataclass(frozen=True, slots=True)
+class KingOfTheHillOptions:
+    """King-of-the-Hill options with an optional fixed pairing seed."""
+
+    seed: int | None = None
+    kind: ClassVar[Literal["king_of_the_hill"]] = "king_of_the_hill"
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "seed",
+            _optional_int(self.seed, "schedule.options.seed", "seed"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class QueenOfTheHillOptions:
+    """Queen-of-the-Hill options with an optional fixed pairing seed."""
+
+    seed: int | None = None
+    kind: ClassVar[Literal["queen_of_the_hill"]] = "queen_of_the_hill"
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "seed",
+            _optional_int(self.seed, "schedule.options.seed", "seed"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class SwissOptions:
+    """Swiss pairing options: hard repeat cap and optional fixed seed."""
+
+    allowed_repeats: int = 0
+    seed: int | None = None
+    kind: ClassVar[Literal["swiss"]] = "swiss"
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "allowed_repeats",
+            _non_negative_int(
+                self.allowed_repeats,
+                "schedule.options.allowed_repeats",
+                "allowed_repeats",
+            ),
+        )
+        object.__setattr__(
+            self,
+            "seed",
+            _optional_int(self.seed, "schedule.options.seed", "seed"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class QuartileOptions:
+    """Quartile options: optional block start round and fixed pairing seed."""
+
+    block_start_round: int | None = None
+    seed: int | None = None
+    kind: ClassVar[Literal["quartile"]] = "quartile"
+
+    def __post_init__(self) -> None:
+        if self.block_start_round is not None:
+            object.__setattr__(
+                self,
+                "block_start_round",
+                _positive_int(
+                    self.block_start_round,
+                    "schedule.options.block_start_round",
+                    "block_start_round",
+                ),
+            )
+        object.__setattr__(
+            self,
+            "seed",
+            _optional_int(self.seed, "schedule.options.seed", "seed"),
+        )
+
+
 type PlanOptionValue = (
     str | int | float | bool | tuple["PlanOptionValue", ...] | Mapping[str, "PlanOptionValue"]
 )
@@ -381,7 +479,14 @@ class FutureStrategyOptions:
 
 
 type StrategyOptions = (
-    ManualOptions | SeededRandomOptions | RoundRobinOptions | FutureStrategyOptions
+    ManualOptions
+    | SeededRandomOptions
+    | RoundRobinOptions
+    | KingOfTheHillOptions
+    | QueenOfTheHillOptions
+    | SwissOptions
+    | QuartileOptions
+    | FutureStrategyOptions
 )
 
 
@@ -472,15 +577,19 @@ class ScheduleEntry:
     """A default pairing policy for a division filter and round selector.
 
     ``division_key`` is ``None`` for all divisions or a named division key.
-    ``strategy`` must match the options type: the baseline manual,
-    seeded-random, and round-robin strategies require their typed options, while
-    an unknown strategy identifier carries ``FutureStrategyOptions`` unchanged.
+    ``strategy`` must match the options type: known manual, seeded-random,
+    round-robin, ranking, and Quartile strategies require their typed options,
+    while an unknown strategy identifier carries ``FutureStrategyOptions``
+    unchanged. ``as_of_round`` optionally selects an explicit standings snapshot
+    for every round covered by the entry.
     """
 
     division_key: str | None
     rounds: RoundSelector
     strategy: StrategyRef
     options: StrategyOptions
+
+    as_of_round: int | None = None
 
     def __post_init__(self) -> None:
         if self.division_key is not None:
@@ -493,38 +602,38 @@ class ScheduleEntry:
             raise _validation_error("schedule.rounds", "rounds must be a RoundSelector")
         if not isinstance(self.strategy, StrategyRef):
             raise _validation_error("schedule.strategy", "strategy must be a StrategyRef")
+        if self.as_of_round is not None:
+            object.__setattr__(
+                self,
+                "as_of_round",
+                _non_negative_int(
+                    self.as_of_round,
+                    "schedule.as_of_round",
+                    "as_of_round",
+                ),
+            )
 
         identifier = self.strategy.identifier
         version = self.strategy.version
-        if identifier == "manual":
+        expected_options_type: type[object] | None = {
+            "manual": ManualOptions,
+            "seeded_random": SeededRandomOptions,
+            "round_robin": RoundRobinOptions,
+            "king_of_the_hill": KingOfTheHillOptions,
+            "queen_of_the_hill": QueenOfTheHillOptions,
+            "swiss": SwissOptions,
+            "quartile": QuartileOptions,
+        }.get(identifier)
+        if expected_options_type is not None:
             if version != "1":
                 raise _validation_error(
                     "schedule.strategy_version",
-                    f"unsupported version '{version}' for strategy 'manual'; supported: 1",
+                    f"unsupported version '{version}' for strategy '{identifier}'; supported: 1",
                 )
-            if not isinstance(self.options, ManualOptions):
+            if not isinstance(self.options, expected_options_type):
                 raise _validation_error(
-                    "schedule.options", "manual strategy requires ManualOptions"
-                )
-        elif identifier == "seeded_random":
-            if version != "1":
-                raise _validation_error(
-                    "schedule.strategy_version",
-                    f"unsupported version '{version}' for strategy 'seeded_random'; supported: 1",
-                )
-            if not isinstance(self.options, SeededRandomOptions):
-                raise _validation_error(
-                    "schedule.options", "seeded_random strategy requires SeededRandomOptions"
-                )
-        elif identifier == "round_robin":
-            if version != "1":
-                raise _validation_error(
-                    "schedule.strategy_version",
-                    f"unsupported version '{version}' for strategy 'round_robin'; supported: 1",
-                )
-            if not isinstance(self.options, RoundRobinOptions):
-                raise _validation_error(
-                    "schedule.options", "round_robin strategy requires RoundRobinOptions"
+                    "schedule.options",
+                    f"{identifier} strategy requires {expected_options_type.__name__}",
                 )
         elif not isinstance(self.options, FutureStrategyOptions):
             raise _validation_error(
@@ -548,6 +657,33 @@ def _option_sort_key(options: StrategyOptions) -> tuple[object, ...]:
         )
     if isinstance(options, RoundRobinOptions):
         return ("round_robin",)
+    if isinstance(options, KingOfTheHillOptions):
+        return (
+            "king_of_the_hill",
+            options.seed is not None,
+            options.seed if options.seed is not None else 0,
+        )
+    if isinstance(options, QueenOfTheHillOptions):
+        return (
+            "queen_of_the_hill",
+            options.seed is not None,
+            options.seed if options.seed is not None else 0,
+        )
+    if isinstance(options, SwissOptions):
+        return (
+            "swiss",
+            options.allowed_repeats,
+            options.seed is not None,
+            options.seed if options.seed is not None else 0,
+        )
+    if isinstance(options, QuartileOptions):
+        return (
+            "quartile",
+            options.block_start_round is not None,
+            options.block_start_round if options.block_start_round is not None else 0,
+            options.seed is not None,
+            options.seed if options.seed is not None else 0,
+        )
     return ("future", _option_value_sort_key(options.values))
 
 
@@ -576,6 +712,8 @@ def _schedule_entry_sort_key(entry: ScheduleEntry) -> tuple[object, ...]:
         tuple((item.start, item.end) for item in entry.rounds.ranges),
         entry.strategy.identifier,
         entry.strategy.version,
+        entry.as_of_round is not None,
+        entry.as_of_round if entry.as_of_round is not None else 0,
         _option_sort_key(entry.options),
     )
 

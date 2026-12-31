@@ -571,7 +571,13 @@ resolver before allocating anything. It creates a setup-stage tournament at stat
 1 with the plan's name, ruleset, planned rounds, default spreads, ordered divisions and
 players (including authored display numbers, details, and WESPA IDs), and resolved
 per-division/per-round pairing-schedule policies as canonical strategy references/options
-JSON. Tournament, division, and player IDs are allocated once through `IdGenerator` in
+JSON. Schedule entries support the baseline strategies plus `king_of_the_hill`,
+`queen_of_the_hill`, `swiss` (`allowed_repeats`, optional fixed `seed`), and `quartile`
+(optional `block_start_round`, optional fixed `seed`) in deterministic TOML/JSON, and may
+carry an explicit per-round `as_of_round` so regular Swiss and Fontes-style earlier-snapshot
+Swiss can coexist in one plan. Quartile entries validate block windows (`block_start_round`
+through `+2`) so a three-round block can be scheduled and continued by later rounds.
+Tournament, division, and player IDs are allocated once through `IdGenerator` in
 deterministic resolved order; previews reuse those exact IDs on apply, and proposals
 attribute the single audit entry with `proposal_id`. Invalid plans, grouping/schedule
 resolution failures, or a non-empty repository raise typed errors without writing state,
@@ -581,7 +587,11 @@ Prepared provenance is stored as `PreparedPlan` (domain value object): plan form
 version, canonical plan JSON, its SHA-256 digest, immutable plan-local player-key to
 `PlayerId` mapping, and immutable division-key to `DivisionId` mapping. Live schedule
 defaults are stored as `DivisionPairingSchedule`/`RoundPairingPolicy` value objects per
-division and round. Schedules are per-division/per-round defaults, not enforcement rules:
+division and round, including optional explicit `as_of_round` metadata. Storage keeps
+schema version 4: policies with as-of metadata are encoded in the existing
+`pairing_schedule.options_json` column under a canonical wrapper, while policies without
+as-of metadata keep the historical plain options-object representation. Schedules are
+per-division/per-round defaults, not enforcement rules:
 later round-level or game-level overrides remain possible through explicit operations/audit,
 and actual pairing strategy provenance is recorded on each round. All existing mutations
 preserve this plan state automatically.
