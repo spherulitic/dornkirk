@@ -35,7 +35,7 @@ behavior.
 | `cli` | Implemented | Headless stdlib argparse entry point (`python -m dornkirk.cli`) for real `prepare`, isolated simulation `run`/`simulate`, and seed-list/range `batch` commands with clear output safety and exit codes. |
 | `reports` | Planned | Deterministic pairing sheets, standings, and printable or machine-readable artifacts (E9). Simple simulation inspection HTML exists in `simulation`, not final print-quality reporting. |
 | `assistant` | Implemented (E7.1-E7.4) | Provider-independent non-streaming provider/message/tool types, scripted/fake provider, registry-derived query/proposal tools plus deterministic reference tools, schema/type-driven JSON input decoding, bounded deterministic tool results with explicit truncation metadata/full handles, pending-proposal-only tool runtime, and the bounded memory-only `AssistantSession` turn loop with grounded query artifacts, deterministic clarification/candidate handling, same-board conflict withholding, multi-result E7.1 grouping, and structured turn errors. E7.4 adds a stdlib-only BYOK OpenAI-compatible/DeepSeek HTTP/JSON adapter with bounded retries/typed errors/credential redaction and a deterministic offline plus opt-in live evaluation harness/metrics. Pure core modules avoid network/UI/storage; only the explicit adapter module imports HTTP/env stdlib code and no provider SDK is required. |
-| `tui` | Implemented shell (E8.1) | Optional Textual front end (`python -m dornkirk.tui`, `dornkirk[tui]`) with an open/create launcher and keyboard-first shell. A UI-agnostic `TournamentSession` controller owns the public SQLite repository lifecycle and `TournamentService` queries/operations; panes render roster, pairings, results, and standings directly from engine/application values with explicit refresh/help/empty states, and use a disconnected `AssistantGateway` placeholder. No direct SQLite/SQL or assistant SDK in panes/widgets; score entry/proposals (E8.2) and conversation/artifact opening (E8.3) are future work. |
+| `tui` | Implemented shell, score entry, pending review (E8.1-E8.2) | Optional Textual front end (`python -m dornkirk.tui`, `dornkirk[tui]`) with an open/create launcher and keyboard-first shell. A UI-agnostic `TournamentSession` controller owns the public SQLite repository lifecycle, shared human/assistant `ProposalClient`, `TournamentService` queries/operations, fast human-attributed score/correction/no-show flows, and pending single/group review/confirm/reject; panes render roster, pairings, results, standings, score entry, and faithful pending previews with explicit refresh/help/empty/stale/error states and a disconnected `AssistantGateway` placeholder. No direct SQLite/SQL or assistant SDK in panes/widgets; conversation/artifact opening (E8.3) is future work. |
 
 The `pairing` package is self-contained. It uses its own frozen request/result types and
 diagnostics and has no dependency on the domain model, rules, storage, application layer,
@@ -49,7 +49,7 @@ re-pairs players automatically after withdrawals, corrections, or other event-da
 ## Dependency direction
 
 ```text
-assistant (E7.1-E7.4)   tui (E8.1 shell)   cli (implemented)
+assistant (E7.1-E7.4)   tui (E8.1-E8.2)     cli (implemented)
          |                   |                    |
          v                   v                    v
      application ---> rules ---> domain
@@ -350,10 +350,13 @@ unknown/stale proposal, missing/denied confirmation, domain/lifecycle failures, 
 
 The auto-confirm handler is the integration point shared by the implemented E4 simulation
 runner and future automated clients. The E7 assistant core/session/BYOK adapter creates
-pending proposals through this same contract without confirming them; the E8.1 TUI
-structured shell uses the same application service/query surface for read-only browsing
-and basic create/open flows, with E8.2/E8.3 expected to build score entry, confirmation,
-and conversation on this proposal/client boundary.
+pending proposals through this same contract without confirming them; the E8.2 TUI
+controller shares one `ProposalClient` with the same service for human-attributed direct
+mutations and assistant/human pending confirmations/rejections, while E8.3 builds
+conversation on this same proposal/client boundary. `ProposalClient` exposes minimal
+read-only session execution queries (`get_proposal_execution`/`is_proposal_executed`,
+`get_group_item_executions`/`is_group_executed`) so clients can filter completed pending
+work and render partial group progress without new writes or schema changes.
 
 ### Sequential proposal groups for independent operations (E7.1)
 
@@ -544,12 +547,12 @@ remain empty (stdlib only for the engine and assistant adapter).
 
 Assistant transcripts remain memory-only (`AssistantSession.history`, reset/session
 scoped); the tournament database schema stays version 4 with no transcript, credential,
-or evaluation tables. Out of scope/remaining future work: TUI score entry/proposals and
-conversation/artifact integration (E8.2/E8.3), WESPA Swiss/KOTH pairing (E5/future),
-final reports/interchange (E9), streaming/local-model quality guarantees, retrieval over
-documents, multi-user/server auth, and autonomous confirmation.
+or evaluation tables. Out of scope/remaining future work: TUI conversation/artifact
+integration (E8.3), WESPA Swiss/KOTH pairing (E5/future), final reports/interchange (E9),
+streaming/local-model quality guarantees, retrieval over documents, multi-user/server
+auth, and autonomous confirmation.
 
-### Textual TUI shell and structured views (E8.1)
+### Textual TUI shell, structured views, score entry, and pending review (E8.1/E8.2)
 
 `dornkirk.tui` is an optional Textual front end (`dornkirk[tui]`, declared only in
 `[project.optional-dependencies].tui` plus the `dev` dependency group; runtime
@@ -561,32 +564,75 @@ lazily; if Textual is missing it prints a clear extra-install message and exits 
 `tui/session.py` is the UI-agnostic controller boundary (testable without Textual). It
 owns one `SqliteTournamentRepository` opened/created through the public storage lifecycle
 and closed idempotently on exit/switch, uses `TournamentService` for create/open/query
-access, and imports no `sqlite3`, Textual, or assistant SDK. `open_tournament` wraps
-missing/directory/invalid/non-Dornkirk/empty/unsupported-schema storage failures as clear
-`SessionError` messages without changing files; `create_tournament` validates input before
-writing, refuses existing paths/symlinks/missing parents, creates the tournament/division/
-players through public service calls with human attribution (`tui-director` /
-`Tournament Director`), and closes/removes the new database and sidecars if a later
-setup operation fails. `refresh()` re-reads the current service snapshot, clamps selection,
-and reports updated/no-changes with the state version; browsing/navigation never mutates
-state version or audit history. Structured view methods (`header`, `roster_view`,
-`pairings_view`, `results_view`, `standings_view`) format engine values directly: player
-numbers/names/details/status, board/player/orientation/outcome/status and standalone
-byes/forfeits plus pairing provenance strategy/version/seed, per-round results/status/
-progress, and rules-query standings rows (rank/player/status/points/W/D/L/byes/forfeits/
-games/spread), with explicit messages for draft/empty/zero-round/no-division/
-unsupported-profile states. `AssistantGateway` is a placeholder protocol whose default
-`DisconnectedAssistant` makes the conversation pane a disconnected stub; no provider or
-SDK is imported in E8.1.
+access, creates/owns a shared session `ProposalClient` (injectable via
+`proposal_client_factory`, exposed as `proposal_client`/`client` alongside `service` for
+future assistant/session sharing), and imports no `sqlite3`, Textual, or assistant SDK.
+`open_tournament` wraps missing/directory/invalid/non-Dornkirk/empty/unsupported-schema
+storage failures as clear `SessionError` messages without changing files;
+`create_tournament` validates input before writing, refuses existing
+paths/symlinks/missing parents, creates the tournament/division/players through public
+service calls with human attribution (`tui-director` / `Tournament Director`), and
+closes/removes the new database and sidecars if a later setup operation fails.
+`refresh()` re-reads the current service snapshot, clamps selection, and reports
+updated/no-changes with the state version; browsing/navigation never mutates state version
+or audit history. Structured view methods (`header`, `roster_view`, `pairings_view`,
+`results_view`, `standings_view`) format engine values directly: player numbers/names/
+details/status, board/player/orientation/outcome/status and standalone byes/forfeits plus
+pairing provenance strategy/version/seed, per-round results/status/progress, and
+rules-query standings rows (rank/player/status/points/W/D/L/byes/forfeits/games/spread),
+with explicit messages for draft/empty/zero-round/no-division/unsupported-profile states.
+`AssistantGateway` is a placeholder protocol whose default `DisconnectedAssistant` makes
+the conversation pane a disconnected stub; no provider or SDK is imported.
 
-`tui/app.py` uses one root screen with open/create/shell panes (and a modal help overlay).
-Global keyboard bindings: `1`–`4` views, `[`/`]` divisions, `p`/`n` rounds, `r` refresh,
-`?`/`h` help, `o` close tournament/return to launcher, `q` quit; create form uses
-`Ctrl+S` submit and `Escape` back. Panes/widgets call only `TournamentSession`; they never
-import/use SQLite/SQL or assistant SDKs. The shell renders direct `DataTable`/label values,
-keeps table focus/cursor clamped across refresh/view changes, and handles no-tournament/
-empty/draft/multi-division/zero-round/error states without recomputing engine results.
-Artifact browser opening and score entry/proposal confirmation remain E8.2/E8.3 work.
+E8.2 adds controller-level fast score entry and proposal/group review:
+`score_entry_view()`/`score_board()`/`next_unresolved_board()` expose round-local board
+identities, player numbers/names, raw scores/spreads, outcome kinds, editability flags,
+and progress; `record_score`/`record_game_result`, `correct_score`/`correct_game_result`,
+`record_no_show` (absent `PlayerId`, optional bye/forfeit spread overrides), and
+`correct_no_show_spread` build typed registry inputs and execute each operation atomically
+through the shared `ProposalClient` with `TUI_CONTEXT` (`tui-director`,
+`ChangeSource.HUMAN`). Routine result/no-show/correction policies are `NONE`, so no
+handler/dialog is required; non-`NONE` direct operations are not auto-approved and raise a
+clear pending-review message. Successful mutations return `ScoreMutationResult` with
+proposal ID/audit entry/version and refresh the session snapshot/selection/views;
+application/domain failures raise clear `SessionError` messages with no partial writes,
+version changes, or audit entries. `pending_reviews()` lists pending single proposals and
+E7.1 groups from the shared `ProposalClient` (excluding executed/dismissed items and
+keeping dismissed IDs local to the session), returning faithful `PendingReviewItem` data:
+kind/IDs, operation(s)/description, actor/source, confirmation policy, base/target
+versions, resolved division/round/board/player/score/spread details, arguments, planned
+change details, group item statuses/resolved details, structured failure context/
+diagnostics, and explicit stale reasons computed against the current service snapshot.
+`confirm_pending_proposal`/`confirm_pending_group` execute through `ProposalClient` with
+an explicit approving confirmation handler (operator confirmation serves as handler
+approval for `CONFIRM` policies; `NONE` ignores handlers), preserve the proposal/group's
+bound actor/source and `proposal_id`/`group_id` metadata, report per-item executed/stale/
+failed results and planning failures, refresh session/views, and return structured
+`PendingActionOutcome` results (stale single/group attempts apply nothing and sync the
+snapshot). `reject_pending_proposal`/`reject_pending_group` dismiss pending work without
+invoking execution or changing state/version/audit. No assistant/provider module is
+imported or called by the controller or confirmation flow.
+
+`tui/app.py` uses one root screen with open/create/shell panes, modal help, a keyboard-
+first `ScoreEntryScreen`, and a `PendingReviewScreen`. Global keyboard bindings: `1`–`4`
+views, `[`/`]` divisions, `p`/`n` rounds, `e`/`s` score entry, `v` pending review, `r`
+refresh, `?`/`h` help, `o` close tournament/return to launcher, `q` quit; create form uses
+`Ctrl+S` submit and `Escape` back. Score entry uses two score fields (`Enter` submits and
+advances to the next unresolved board while staying open, `Tab` moves fields, `F2`/`F3`
+or `PgUp`/`PgDn` change board, `Ctrl+N` toggles no-show/forfeit entry with absent player
+`1`/`2` and optional spreads, `Ctrl+G` returns to game/correction mode, `Esc` closes).
+Resolved game boards open in correction mode prefilled with current scores; recorded
+bye/forfeit boards open spread correction prefilled with current spreads. Inline
+validation/domain errors preserve inputs and screen context. Pending review lists
+proposals/groups with counts/operation/actor/source/policy/state, renders the full
+structured preview including group items/failures/stale reason, and provides `c`/Confirm
+and `x`/Reject plus `r` refresh and `Esc` close; per-item group outcomes and stale/failed
+errors are shown visibly, and the shell behind the modal refreshes after mutations/
+confirmations. Panes/widgets call only `TournamentSession`; they never import/use
+SQLite/SQL or assistant SDKs. The shell renders direct `DataTable`/label values, keeps
+table focus/cursor clamped across refresh/view changes, and handles no-tournament/empty/
+draft/multi-division/zero-round/error states without recomputing engine results. Artifact
+browser opening and conversation integration remain E8.3 work.
 
 ### Simulation lab, artifacts, batch, and CLI (E4.3/E4.4)
 
@@ -959,8 +1005,16 @@ history. A future multi-user service will be the single writer for a tournament 
   (keyboard view/division/round navigation, roster/pairings/results/standings values
   matching application queries, draft/empty/multi-division/zero-round/no-division states,
   create flow validation/cleanup/success, missing/invalid/existing-file refusals, help
-  overlay, simulation runner `tournament.db` opening and optional artifact hint).
-  Import-boundary tests verify core packages never import Textual/tui, panes avoid
+  overlay, simulation runner `tournament.db` opening and optional artifact hint). E8.2
+  tests add rapid direct score entry (draws/negative scores/highlighted-board selection),
+  inline validation and domain errors preserving state/version/audit/input context,
+  game correction, no-show/forfeit with spreads and spread correction, human
+  attribution/proposal IDs, pending assistant single/group previews resolved names/
+  numbers/boards/change details, confirm/reject with assistant attribution and
+  `proposal_id`/`group_id` metadata, group partial/planning-failure and stale single/
+  group handling with no writes, explicit `NONE` vs `CONFIRM` policy handling, provider/
+  assistant disconnect with zero model calls, and shell/view/version refresh. Import-
+  boundary tests verify core packages never import Textual/tui, panes avoid
   SQLite/storage/assistant/SDK imports, the controller runs with Textual blocked, and
   pyproject keeps Textual optional (with `uv sync --locked --extra tui` in CI).
 - The E4 acceptance test drives the CLI end to end against real SQLite files: real prepare
@@ -972,8 +1026,9 @@ history. A future multi-user service will be the single writer for a tournament 
   that continues all seeds, records seed/division/round/diagnostics, exits nonzero, and
   leaves no bypassed/malformed state; output/target safety refusal; and execution of the
   runnable example files.
-- Future WESPA Swiss pairing/KOTH (E5/future), reports/interchange (E9), and TUI score
-  entry/proposals/conversation/artifact work (E8.2/E8.3) will use deterministic scenarios,
-  invariant checks, and the same application/proposal contract. The assistant evaluation
-  corpus, BYOK adapter, and E8.1 structured TUI shell are implemented; future TUI work
-  will drive the same `AssistantSession`/`ProposalClient` boundary.
+- Future WESPA Swiss pairing/KOTH (E5/future), reports/interchange (E9), and TUI
+  conversation/artifact work (E8.3) will use deterministic scenarios, invariant checks,
+  and the same application/proposal contract. The assistant evaluation corpus, BYOK
+  adapter, and E8.1-E8.2 structured TUI shell/score-entry/pending-review flows are
+  implemented; future TUI work will drive the same `AssistantSession`/`ProposalClient`
+  boundary.

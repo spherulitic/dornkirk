@@ -16,15 +16,35 @@ for display and never recomputes tournament values.
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, fields, is_dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
 
 from dornkirk.application import (
     Actor,
+    ApplicationError,
+    AuditEntry,
+    AuditValue,
     ChangeSource,
+    ConfirmationDecision,
+    ConfirmationRequiredError,
+    CorrectByeForfeitSpreadInput,
+    CorrectGameResultInput,
+    Proposal,
+    ProposalClient,
+    ProposalExecutionResult,
+    ProposalGroup,
+    ProposalGroupExecutionResult,
+    ProposalGroupItemExecutionResult,
+    ProposalGroupItemExecutionStatus,
+    ProposalGroupItemFailure,
+    ProposalPreview,
+    RecordGameResultInput,
+    RecordNoShowInput,
     RequestContext,
+    StaleProposalError,
     TournamentNotFoundError,
     TournamentService,
 )
@@ -33,6 +53,7 @@ from dornkirk.domain import (
     ByeForfeitOutcome,
     Division,
     DivisionId,
+    DomainError,
     GameOutcome,
     Player,
     PlayerDetails,
@@ -41,6 +62,8 @@ from dornkirk.domain import (
     RoundStatus,
     RulesetRef,
     Tournament,
+    TournamentId,
+    TournamentStatus,
 )
 from dornkirk.storage import SqliteTournamentRepository, TournamentStorageError
 
@@ -74,8 +97,8 @@ class DisconnectedAssistant:
     @property
     def status_text(self) -> str:
         return (
-            "Assistant disconnected (structured browsing works without it; "
-            "E8.2/E8.3 will connect score entry and conversation)"
+            "Assistant disconnected (structured browsing, score entry, and pending "
+            "proposal review work without it; conversation arrives in E8.3)"
         )
 
 
@@ -268,6 +291,461 @@ class RefreshResult:
     message: str
 
 
+class PendingReviewKind(StrEnum):
+    """Whether a pending review entry is a single proposal or a sequential group."""
+
+    PROPOSAL = "proposal"
+    GROUP = "group"
+
+
+class PendingActionStatus(StrEnum):
+    """Structured outcome of confirming or rejecting pending work."""
+
+    EXECUTED = "executed"
+    ALREADY_EXECUTED = "already_executed"
+    PARTIAL = "partial"
+    STALE = "stale"
+    FAILED = "failed"
+    REJECTED = "rejected"
+
+
+@dataclass(frozen=True, slots=True)
+class ScoreBoard:
+    """One board's current result state for the score-entry flow."""
+
+    board_number: int
+    player_1_id: PlayerId
+    player_1_number: int
+    player_1_name: str
+    player_2_id: PlayerId
+    player_2_number: int
+    player_2_name: str
+    outcome_kind: str
+    outcome_text: str
+    status: str
+    score_1: int | None
+    score_2: int | None
+    bye_player_id: PlayerId | None
+    bye_spread: int | None
+    forfeit_spread: int | None
+    can_record_game: bool
+    can_record_no_show: bool
+    can_correct_game: bool
+    can_correct_spread: bool
+
+    @property
+    def player_1_label(self) -> str:
+        return f"{self.player_1_number} {self.player_1_name}"
+
+    @property
+    def player_2_label(self) -> str:
+        return f"{self.player_2_number} {self.player_2_name}"
+
+    @property
+    def is_unresolved(self) -> bool:
+        return self.outcome_kind == "unresolved"
+
+    @property
+    def is_game(self) -> bool:
+        return self.outcome_kind == "game"
+
+    @property
+    def is_bye_forfeit(self) -> bool:
+        return self.outcome_kind == "bye_forfeit"
+
+
+@dataclass(frozen=True, slots=True)
+class ScoreEntryView:
+    """Selected-round score-entry context and board rows."""
+
+    division_name: str | None
+    round_number: int | None
+    round_status: str | None
+    boards: tuple[ScoreBoard, ...]
+    progress: str
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
+class ScoreMutationResult:
+    """Outcome of one direct human score/no-show mutation through ProposalClient."""
+
+    proposal_id: str
+    operation: str
+    board_number: int
+    state_version: int
+    previous_version: int
+    audit_entry: AuditEntry | None
+    message: str
+
+    @property
+    def version(self) -> int:
+        """Alias for :attr:`state_version`."""
+        return self.state_version
+
+
+@dataclass(frozen=True, slots=True)
+class PendingFailureReview:
+    """Structured planning/execution failure from an E7.1 proposal group."""
+
+    index: int
+    operation: str
+    error_type: str
+    error_name: str
+    category: str
+    message: str
+    field: str | None = None
+    context: tuple[tuple[str, str], ...] = ()
+    diagnostics: tuple[str, ...] = ()
+    arguments: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PendingGroupItemReview:
+    """One accepted item inside a pending sequential proposal group."""
+
+    index: int
+    proposal_id: str
+    operation: str
+    description: str
+    actor_id: str
+    actor_name: str
+    source: str
+    confirmation_policy: str
+    base_state_version: int | None
+    target_state_version: int
+    status: str
+    status_message: str
+    is_stale: bool
+    stale_reason: str | None
+    resolved: tuple[str, ...]
+    arguments: tuple[tuple[str, str], ...]
+    change_details: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class PendingReviewItem:
+    """Faithful structured preview of a pending single proposal or group."""
+
+    review_id: str
+    kind: PendingReviewKind
+    proposal_id: str | None
+    group_id: str | None
+    operation: str
+    operations: tuple[str, ...]
+    description: str
+    actor_id: str
+    actor_name: str
+    source: str
+    confirmation_policy: str
+    base_state_version: int | None
+    base_tournament_id: str | None
+    target_state_version: int | None
+    is_stale: bool
+    stale_reason: str | None
+    summary: str
+    resolved: tuple[str, ...]
+    arguments: tuple[tuple[str, str], ...]
+    change_details: tuple[tuple[str, str], ...]
+    items: tuple[PendingGroupItemReview, ...] = ()
+    failures: tuple[PendingFailureReview, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PendingActionItemResult:
+    """One accepted group item's result formatted for review feedback."""
+
+    index: int
+    proposal_id: str
+    operation: str
+    status: str
+    ok: bool
+    already_executed: bool
+    state_version: int | None
+    message: str
+    error_type: str | None = None
+    error_category: str | None = None
+    error_field: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PendingActionOutcome:
+    """Structured result of confirming or rejecting a pending proposal/group."""
+
+    review_id: str
+    kind: PendingReviewKind
+    action: str
+    status: PendingActionStatus
+    ok: bool
+    message: str
+    proposal_id: str | None = None
+    group_id: str | None = None
+    state_version: int | None = None
+    previous_version: int | None = None
+    execution: ProposalExecutionResult | None = None
+    group_execution: ProposalGroupExecutionResult | None = None
+    items: tuple[PendingActionItemResult, ...] = ()
+    failures: tuple[PendingFailureReview, ...] = ()
+    error_type: str | None = None
+    error_category: str | None = None
+
+
+class _ApproveProposalHandler:
+    """Explicit operator approval returned by the TUI confirmation action."""
+
+    def confirm(self, preview: ProposalPreview) -> ConfirmationDecision:
+        del preview
+        return ConfirmationDecision.APPROVE
+
+
+class _ApproveGroupHandler:
+    """Explicit operator approval returned by the TUI group confirmation action."""
+
+    def confirm(self, preview: object) -> ConfirmationDecision:
+        del preview
+        return ConfirmationDecision.APPROVE
+
+
+def _format_audit_value(value: AuditValue) -> str:
+    if value is None:
+        return "-"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, tuple):
+        return ", ".join(str(item) for item in value)
+    return str(value)
+
+
+def _format_argument_value(value: object) -> str:
+    if value is None:
+        return "-"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (PlayerId, DivisionId, TournamentId)):
+        return str(value)
+    if isinstance(value, (tuple, list)):
+        return ", ".join(_format_argument_value(item) for item in value)
+    return str(value)
+
+
+def _raw_argument_values(arguments: object) -> dict[str, object]:
+    if arguments is None or not is_dataclass(arguments) or isinstance(arguments, type):
+        return {}
+    return {field.name: getattr(arguments, field.name) for field in fields(arguments)}
+
+
+def _argument_pairs(arguments: object) -> tuple[tuple[str, str], ...]:
+    if arguments is None:
+        return ()
+    if is_dataclass(arguments) and not isinstance(arguments, type):
+        return tuple(
+            (field.name, _format_argument_value(getattr(arguments, field.name)))
+            for field in fields(arguments)
+        )
+    return (("value", _format_argument_value(arguments)),)
+
+
+def _change_detail_pairs(details: object) -> tuple[tuple[str, str], ...]:
+    if not isinstance(details, tuple):
+        return ()
+    pairs: list[tuple[str, str]] = []
+    for entry in details:
+        if isinstance(entry, tuple) and len(entry) == 2:
+            key, value = entry
+            pairs.append((str(key), _format_audit_value(value)))
+    return tuple(pairs)
+
+
+def _find_division(tournament: Tournament | None, division_id: object) -> Division | None:
+    if tournament is None or not isinstance(division_id, DivisionId):
+        return None
+    for division in tournament.divisions:
+        if division.id == division_id:
+            return division
+    return None
+
+
+def _find_player(tournament: Tournament | None, player_id: object) -> Player | None:
+    if tournament is None or not isinstance(player_id, PlayerId):
+        return None
+    for division in tournament.divisions:
+        for player in division.players:
+            if player.id == player_id:
+                return player
+    return None
+
+
+def _find_round(
+    tournament: Tournament | None,
+    division_id: object,
+    round_number: object,
+) -> Round | None:
+    division = _find_division(tournament, division_id)
+    if division is None or not isinstance(round_number, int) or isinstance(round_number, bool):
+        return None
+    for round_ in division.rounds:
+        if round_.number == round_number:
+            return round_
+    return None
+
+
+def _find_board(
+    tournament: Tournament | None,
+    division_id: object,
+    round_number: object,
+    board_number: object,
+) -> Board | None:
+    round_ = _find_round(tournament, division_id, round_number)
+    if round_ is None or not isinstance(board_number, int) or isinstance(board_number, bool):
+        return None
+    for board in round_.boards:
+        if board.number == board_number:
+            return board
+    return None
+
+
+def _player_id_label(tournament: Tournament | None, player_id: object) -> str:
+    player = _find_player(tournament, player_id)
+    if player is not None:
+        return _player_label(player)
+    return _format_argument_value(player_id)
+
+
+def _resolve_preview_lines(
+    operation: str,
+    arguments: object,
+    tournament: Tournament | None,
+) -> tuple[str, ...]:
+    values = _raw_argument_values(arguments)
+    lines: list[str] = []
+    division_id = values.get("division_id")
+    division = _find_division(tournament, division_id)
+    if division is not None:
+        lines.append(f"Division: {division.name}")
+    round_number = values.get("round_number")
+    if isinstance(round_number, int) and not isinstance(round_number, bool):
+        lines.append(f"Round: {round_number}")
+    board_number = values.get("board_number")
+    board = _find_board(tournament, division_id, round_number, board_number)
+    if board is not None:
+        player_1, player_2 = board.players
+        lines.append(
+            f"Board {board.number}: {_player_id_label(tournament, player_1)} vs "
+            f"{_player_id_label(tournament, player_2)}"
+        )
+
+    used_keys: set[str] = {"division_id", "round_number", "board_number"}
+    if operation in {"record_game_result", "correct_game_result", "record_make_up_game"}:
+        score_1 = values.get("score_1")
+        score_2 = values.get("score_2")
+        if isinstance(score_1, int) and isinstance(score_2, int):
+            lines.append(f"Score: {score_1} - {score_2}")
+        used_keys.update({"score_1", "score_2"})
+    elif operation == "record_no_show":
+        absent_id = values.get("absent_player_id")
+        absent_label = _player_id_label(tournament, absent_id)
+        lines.append(f"Absent player: {absent_label}")
+        if board is not None and isinstance(absent_id, PlayerId):
+            present_id = board.players[1] if board.players[0] == absent_id else board.players[0]
+            lines.append(f"Present player: {_player_id_label(tournament, present_id)}")
+        bye_spread = values.get("bye_spread")
+        forfeit_spread = values.get("forfeit_spread")
+        if bye_spread is None and tournament is not None:
+            bye_spread = tournament.default_bye_spread
+        if forfeit_spread is None and tournament is not None:
+            forfeit_spread = tournament.default_forfeit_spread
+        if isinstance(bye_spread, int):
+            lines.append(f"Bye spread: {_format_spread(bye_spread)}")
+        if isinstance(forfeit_spread, int):
+            lines.append(f"Forfeit spread: {_format_spread(forfeit_spread)}")
+        used_keys.update({"absent_player_id", "bye_spread", "forfeit_spread"})
+    elif operation == "correct_bye_forfeit_spread":
+        bye_spread = values.get("bye_spread")
+        forfeit_spread = values.get("forfeit_spread")
+        if isinstance(bye_spread, int):
+            lines.append(f"Bye spread: {_format_spread(bye_spread)}")
+        elif bye_spread is None:
+            lines.append("Bye spread: unchanged")
+        if isinstance(forfeit_spread, int):
+            lines.append(f"Forfeit spread: {_format_spread(forfeit_spread)}")
+        elif forfeit_spread is None:
+            lines.append("Forfeit spread: unchanged")
+        used_keys.update({"bye_spread", "forfeit_spread"})
+    elif operation == "correct_standalone_outcome_spread":
+        player_id = values.get("player_id")
+        if isinstance(player_id, PlayerId):
+            lines.append(f"Player: {_player_id_label(tournament, player_id)}")
+        spread = values.get("spread")
+        if isinstance(spread, int):
+            lines.append(f"Spread: {_format_spread(spread)}")
+        used_keys.update({"player_id", "spread"})
+
+    for key, value in values.items():
+        if key in used_keys or value is None:
+            continue
+        if isinstance(value, PlayerId):
+            key_label = key.replace("_", " ").capitalize()
+            lines.append(f"{key_label}: {_player_id_label(tournament, value)}")
+        elif isinstance(value, DivisionId):
+            resolved = _find_division(tournament, value)
+            label = resolved.name if resolved is not None else str(value)
+            lines.append(f"{key.replace('_', ' ').capitalize()}: {label}")
+        elif isinstance(value, (str, int, bool)):
+            lines.append(f"{key.replace('_', ' ').capitalize()}: {_format_argument_value(value)}")
+    return tuple(lines)
+
+
+def _failure_review(failure: ProposalGroupItemFailure) -> PendingFailureReview:
+    context = tuple(
+        (str(key), _format_argument_value(value)) for key, value in failure.context.items()
+    )
+    diagnostics = tuple(
+        f"{diagnostic.code.value}: {diagnostic.message}" for diagnostic in failure.diagnostics
+    )
+    return PendingFailureReview(
+        index=failure.index,
+        operation=failure.operation,
+        error_type=failure.error_type,
+        error_name=failure.error_name,
+        category=failure.error_category.value,
+        message=failure.message,
+        field=failure.field,
+        context=context,
+        diagnostics=diagnostics,
+        arguments=_argument_pairs(failure.arguments),
+    )
+
+
+def _stale_reason(
+    *,
+    base_state_version: int | None,
+    base_tournament_id: TournamentId | None,
+    base_tournament: Tournament | None,
+    current: Tournament | None,
+) -> str | None:
+    if base_state_version is None:
+        if current is None:
+            return None
+        return (
+            "Prepared against the empty repository, but a tournament now exists at "
+            f"v{current.state_version}."
+        )
+    if current is None:
+        return f"Prepared against v{base_state_version}, but the repository is now empty."
+    if current.state_version != base_state_version or (
+        base_tournament_id is not None and current.id != base_tournament_id
+    ):
+        return (
+            f"Prepared against v{base_state_version}, but the current state is "
+            f"v{current.state_version}."
+        )
+    if base_tournament is not None and current != base_tournament:
+        return (
+            f"Prepared against a different v{base_state_version} snapshot than the current state."
+        )
+    return None
+
+
 def _optional_path(value: str | Path | None) -> Path | None:
     if value is None:
         return None
@@ -378,18 +856,27 @@ def _round_result_parts(round_: Round, labels: Mapping[PlayerId, str]) -> list[s
 class TournamentSession:
     """Own one opened/created tournament repository and expose structured views."""
 
-    def __init__(self, *, assistant: AssistantGateway | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        assistant: AssistantGateway | None = None,
+        proposal_client_factory: Callable[[TournamentService], ProposalClient] | None = None,
+    ) -> None:
         self._assistant: AssistantGateway = (
             DisconnectedAssistant() if assistant is None else assistant
         )
+        self._proposal_client_factory = proposal_client_factory
         self._repository: SqliteTournamentRepository | None = None
         self._service: TournamentService | None = None
+        self._proposal_client: ProposalClient | None = None
         self._tournament: Tournament | None = None
         self._path: Path | None = None
         self._artifact_hint: Path | None = None
         self._division_index = 0
         self._round_number: int | None = None
         self._last_refresh_version: int | None = None
+        self._dismissed_proposal_ids: set[str] = set()
+        self._dismissed_group_ids: set[str] = set()
         self.status_note = "Ready."
 
     @property
@@ -397,6 +884,26 @@ class TournamentSession:
         """The injected assistant gateway (disconnected by default)."""
 
         return self._assistant
+
+    @property
+    def service(self) -> TournamentService:
+        """Shared public application service for the open tournament."""
+
+        return self._require_service()
+
+    @property
+    def proposal_client(self) -> ProposalClient:
+        """Shared session ProposalClient used for human and assistant pending work."""
+
+        if self._proposal_client is None:
+            raise SessionError("No tournament is open.")
+        return self._proposal_client
+
+    @property
+    def client(self) -> ProposalClient:
+        """Alias for :attr:`proposal_client`."""
+
+        return self.proposal_client
 
     @property
     def assistant_status(self) -> str:
@@ -453,6 +960,11 @@ class TournamentSession:
             raise SessionError("No tournament is open.")
         return self._service
 
+    def _require_client(self) -> ProposalClient:
+        if self._proposal_client is None:
+            raise SessionError("No tournament is open.")
+        return self._proposal_client
+
     def _require_tournament(self) -> Tournament:
         if self._tournament is None:
             raise SessionError("No tournament is open.")
@@ -482,13 +994,21 @@ class TournamentSession:
         artifact_hint: Path | None,
     ) -> None:
         previous_repository = self._repository
+        proposal_client = (
+            ProposalClient(service)
+            if self._proposal_client_factory is None
+            else self._proposal_client_factory(service)
+        )
         self._repository = repository
         self._service = service
+        self._proposal_client = proposal_client
         self._tournament = tournament
         self._path = path
         self._artifact_hint = artifact_hint
         self._division_index = 0
         self._round_number = None
+        self._dismissed_proposal_ids = set()
+        self._dismissed_group_ids = set()
         division = self._current_division()
         if division is not None and division.rounds:
             self._round_number = division.rounds[-1].number
@@ -668,12 +1188,15 @@ class TournamentSession:
         repository = self._repository
         self._repository = None
         self._service = None
+        self._proposal_client = None
         self._tournament = None
         self._path = None
         self._artifact_hint = None
         self._division_index = 0
         self._round_number = None
         self._last_refresh_version = None
+        self._dismissed_proposal_ids = set()
+        self._dismissed_group_ids = set()
         if repository is not None:
             repository.close()
 
@@ -989,6 +1512,841 @@ class TournamentSession:
             message,
         )
 
+    def _apply_snapshot(self, tournament: Tournament, message: str) -> None:
+        self._tournament = tournament
+        self._clamp_selection()
+        self._last_refresh_version = tournament.state_version
+        self.status_note = message
+
+    def _sync_snapshot(self, message: str) -> Tournament | None:
+        service = self._service
+        if service is None:
+            return None
+        try:
+            tournament = service.get_tournament()
+        except Exception:
+            return None
+        self._apply_snapshot(tournament, message)
+        return tournament
+
+    def _selected_round_for_mutation(self, round_number: int | None) -> tuple[Division, Round]:
+        self._require_service()
+        division = self._current_division()
+        if division is None:
+            raise SessionError("No division selected.")
+        target = self._round_number if round_number is None else round_number
+        if target is None:
+            raise SessionError("No round selected.")
+        for round_ in division.rounds:
+            if round_.number == target:
+                return division, round_
+        raise SessionError(f"Division {division.name!r} has no round {target}.")
+
+    def score_entry_view(self) -> ScoreEntryView:
+        """Return score-entry context and boards for the selected round."""
+
+        self._require_service()
+        tournament = self._require_tournament()
+        division = self._current_division()
+        if division is None:
+            return ScoreEntryView(
+                None,
+                None,
+                None,
+                (),
+                "-",
+                "No divisions in this tournament.",
+            )
+        if not division.rounds:
+            return ScoreEntryView(
+                division.name,
+                None,
+                None,
+                (),
+                "-",
+                f"No rounds yet in division {division.name!r} "
+                f"(planned {tournament.planned_rounds}).",
+            )
+        round_ = self._current_round()
+        if round_ is None:
+            return ScoreEntryView(
+                division.name,
+                None,
+                None,
+                (),
+                "-",
+                "No round selected.",
+            )
+        players = {player.id: player for player in division.players}
+        labels = {player.id: _player_label(player) for player in division.players}
+        tournament_in_progress = tournament.status is TournamentStatus.IN_PROGRESS
+        boards: list[ScoreBoard] = []
+        for board in round_.boards:
+            player_1_id, player_2_id = board.players
+            player_1 = players.get(player_1_id)
+            player_2 = players.get(player_2_id)
+            outcome_text, status_text = _board_outcome_text(board, labels, round_.status)
+            outcome = board.outcome
+            outcome_kind = "unresolved"
+            score_1: int | None = None
+            score_2: int | None = None
+            bye_player_id: PlayerId | None = None
+            bye_spread: int | None = None
+            forfeit_spread: int | None = None
+            if isinstance(outcome, GameOutcome):
+                outcome_kind = "game"
+                score_1 = outcome.score_1
+                score_2 = outcome.score_2
+            elif isinstance(outcome, ByeForfeitOutcome):
+                outcome_kind = "bye_forfeit"
+                bye_player_id = outcome.bye_player_id
+                bye_spread = outcome.bye_spread
+                forfeit_spread = outcome.forfeit_spread
+            in_progress_board = tournament_in_progress and round_.status is RoundStatus.IN_PROGRESS
+            can_record = in_progress_board and outcome is None
+            can_correct = (
+                tournament_in_progress
+                and round_.status is not RoundStatus.DRAFT
+                and isinstance(outcome, GameOutcome)
+            )
+            can_correct_spread = (
+                tournament_in_progress
+                and round_.status is not RoundStatus.DRAFT
+                and isinstance(outcome, ByeForfeitOutcome)
+            )
+            boards.append(
+                ScoreBoard(
+                    board_number=board.number,
+                    player_1_id=player_1_id,
+                    player_1_number=(player_1.display_number if player_1 is not None else 0),
+                    player_1_name=(
+                        player_1.details.name if player_1 is not None else str(player_1_id)
+                    ),
+                    player_2_id=player_2_id,
+                    player_2_number=(player_2.display_number if player_2 is not None else 0),
+                    player_2_name=(
+                        player_2.details.name if player_2 is not None else str(player_2_id)
+                    ),
+                    outcome_kind=outcome_kind,
+                    outcome_text=outcome_text,
+                    status=status_text,
+                    score_1=score_1,
+                    score_2=score_2,
+                    bye_player_id=bye_player_id,
+                    bye_spread=bye_spread,
+                    forfeit_spread=forfeit_spread,
+                    can_record_game=can_record,
+                    can_record_no_show=can_record,
+                    can_correct_game=can_correct,
+                    can_correct_spread=can_correct_spread,
+                )
+            )
+        if round_.participants is None:
+            progress = "-"
+        else:
+            progress = f"{len(round_.resolved_player_ids)}/{len(round_.participants)} resolved"
+        message = ""
+        if not boards:
+            if round_.status is RoundStatus.DRAFT:
+                message = f"Draft round {round_.number} has no boards to score yet."
+            else:
+                message = f"Round {round_.number} has no boards to score."
+        elif round_.status is RoundStatus.DRAFT:
+            message = f"Round {round_.number} is draft; start the round before entering results."
+        return ScoreEntryView(
+            division.name,
+            round_.number,
+            round_.status.value,
+            tuple(boards),
+            progress,
+            message,
+        )
+
+    def score_board(self, board_number: int) -> ScoreBoard | None:
+        """Return one board's score-entry data from the selected round."""
+
+        for board in self.score_entry_view().boards:
+            if board.board_number == board_number:
+                return board
+        return None
+
+    def next_unresolved_board(self, after_board: int | None = None) -> int | None:
+        """Return the next unresolved board number, wrapping after the current board."""
+
+        view = self.score_entry_view()
+        if view.round_status != RoundStatus.IN_PROGRESS.value:
+            return None
+        unresolved = sorted(board.board_number for board in view.boards if board.is_unresolved)
+        if not unresolved:
+            return None
+        if after_board is None:
+            return unresolved[0]
+        for number in unresolved:
+            if number > after_board:
+                return number
+        return unresolved[0]
+
+    def _execute_human_mutation(
+        self,
+        operation: str,
+        arguments: object,
+        *,
+        board_number: int,
+        message_factory: Callable[[int], str],
+    ) -> ScoreMutationResult:
+        client = self._require_client()
+        tournament = self._require_tournament()
+        previous_version = tournament.state_version
+        try:
+            proposal = client.create_proposal(operation, arguments, context=TUI_CONTEXT)
+            execution = client.execute(proposal.proposal_id)
+        except ConfirmationRequiredError as exc:
+            raise SessionError(f"{exc} Open pending reviews (v) to confirm or reject it.") from exc
+        except (ApplicationError, DomainError, ValueError) as exc:
+            raise SessionError(f"{operation} failed: {exc}") from exc
+        message = f"{message_factory(execution.state_version)} (proposal {proposal.proposal_id})"
+        self._apply_snapshot(execution.tournament, message)
+        return ScoreMutationResult(
+            proposal_id=proposal.proposal_id,
+            operation=operation,
+            board_number=board_number,
+            state_version=execution.state_version,
+            previous_version=previous_version,
+            audit_entry=execution.audit_entry,
+            message=message,
+        )
+
+    def record_score(
+        self,
+        board_number: int,
+        score_1: int,
+        score_2: int,
+        *,
+        round_number: int | None = None,
+    ) -> ScoreMutationResult:
+        """Record a routine game result through ProposalClient with human attribution."""
+
+        division, round_ = self._selected_round_for_mutation(round_number)
+        return self._execute_human_mutation(
+            "record_game_result",
+            RecordGameResultInput(
+                division_id=division.id,
+                round_number=round_.number,
+                board_number=board_number,
+                score_1=score_1,
+                score_2=score_2,
+            ),
+            board_number=board_number,
+            message_factory=lambda version: (
+                f"Recorded board {board_number}: {score_1}-{score_2} (v{version})."
+            ),
+        )
+
+    record_game_result = record_score
+
+    def correct_score(
+        self,
+        board_number: int,
+        score_1: int,
+        score_2: int,
+        *,
+        round_number: int | None = None,
+    ) -> ScoreMutationResult:
+        """Correct an existing game result through ProposalClient with human attribution."""
+
+        division, round_ = self._selected_round_for_mutation(round_number)
+        return self._execute_human_mutation(
+            "correct_game_result",
+            CorrectGameResultInput(
+                division_id=division.id,
+                round_number=round_.number,
+                board_number=board_number,
+                score_1=score_1,
+                score_2=score_2,
+            ),
+            board_number=board_number,
+            message_factory=lambda version: (
+                f"Corrected board {board_number} to {score_1}-{score_2} (v{version})."
+            ),
+        )
+
+    correct_game_result = correct_score
+
+    def record_no_show(
+        self,
+        board_number: int,
+        absent_player_id: PlayerId,
+        *,
+        bye_spread: int | None = None,
+        forfeit_spread: int | None = None,
+        round_number: int | None = None,
+    ) -> ScoreMutationResult:
+        """Record a no-show bye/forfeit pair through ProposalClient."""
+
+        division, round_ = self._selected_round_for_mutation(round_number)
+        absent_label = _player_id_label(self._tournament, absent_player_id)
+        return self._execute_human_mutation(
+            "record_no_show",
+            RecordNoShowInput(
+                division_id=division.id,
+                round_number=round_.number,
+                board_number=board_number,
+                absent_player_id=absent_player_id,
+                bye_spread=bye_spread,
+                forfeit_spread=forfeit_spread,
+            ),
+            board_number=board_number,
+            message_factory=lambda version: (
+                f"Recorded no-show on board {board_number} ({absent_label} absent) (v{version})."
+            ),
+        )
+
+    def correct_no_show_spread(
+        self,
+        board_number: int,
+        *,
+        bye_spread: int | None = None,
+        forfeit_spread: int | None = None,
+        round_number: int | None = None,
+    ) -> ScoreMutationResult:
+        """Correct one or both bye/forfeit spreads on a board through ProposalClient."""
+
+        division, round_ = self._selected_round_for_mutation(round_number)
+        return self._execute_human_mutation(
+            "correct_bye_forfeit_spread",
+            CorrectByeForfeitSpreadInput(
+                division_id=division.id,
+                round_number=round_.number,
+                board_number=board_number,
+                bye_spread=bye_spread,
+                forfeit_spread=forfeit_spread,
+            ),
+            board_number=board_number,
+            message_factory=lambda version: (
+                f"Corrected board {board_number} bye/forfeit spreads (v{version})."
+            ),
+        )
+
+    def _pending_proposal_review(
+        self,
+        proposal: Proposal,
+        current: Tournament | None,
+    ) -> PendingReviewItem:
+        preview = proposal.preview
+        tournament = proposal.base_tournament if proposal.base_tournament is not None else current
+        stale_reason = _stale_reason(
+            base_state_version=preview.base_state_version,
+            base_tournament_id=preview.base_tournament_id,
+            base_tournament=proposal.base_tournament,
+            current=current,
+        )
+        resolved = _resolve_preview_lines(preview.operation, preview.arguments, tournament)
+        summary = " · ".join(resolved) if resolved else preview.description
+        return PendingReviewItem(
+            review_id=f"{PendingReviewKind.PROPOSAL.value}:{proposal.proposal_id}",
+            kind=PendingReviewKind.PROPOSAL,
+            proposal_id=proposal.proposal_id,
+            group_id=None,
+            operation=preview.operation,
+            operations=(preview.operation,),
+            description=preview.description,
+            actor_id=preview.actor.identifier,
+            actor_name=preview.actor.display_name,
+            source=preview.source.value,
+            confirmation_policy=preview.confirmation_policy.value,
+            base_state_version=preview.base_state_version,
+            base_tournament_id=(
+                None if preview.base_tournament_id is None else str(preview.base_tournament_id)
+            ),
+            target_state_version=preview.target_state_version,
+            is_stale=stale_reason is not None,
+            stale_reason=stale_reason,
+            summary=summary,
+            resolved=resolved,
+            arguments=_argument_pairs(preview.arguments),
+            change_details=_change_detail_pairs(preview.change_details),
+        )
+
+    def _pending_group_review(
+        self,
+        group: ProposalGroup,
+        current: Tournament | None,
+    ) -> PendingReviewItem:
+        client = self._require_client()
+        recorded = {
+            execution.index: execution
+            for execution in client.get_group_item_executions(group.group_id)
+        }
+        if recorded:
+            last_recorded = max(recorded.values(), key=lambda execution: execution.index)
+            if current is not None and current == last_recorded.tournament:
+                group_stale_reason: str | None = None
+            elif current is None:
+                group_stale_reason = (
+                    f"Prepared group execution history from "
+                    f"v{last_recorded.state_version}, but the repository is now empty."
+                )
+            else:
+                group_stale_reason = (
+                    f"State changed after group item {last_recorded.index} executed "
+                    f"(recorded v{last_recorded.state_version}, current "
+                    f"v{current.state_version})."
+                )
+        else:
+            group_stale_reason = _stale_reason(
+                base_state_version=group.base_state_version,
+                base_tournament_id=group.base_tournament_id,
+                base_tournament=group.base_tournament,
+                current=current,
+            )
+        item_reviews: list[PendingGroupItemReview] = []
+        for item in group.items:
+            item_tournament = item.base_tournament if item.base_tournament is not None else current
+            resolved = _resolve_preview_lines(item.operation, item.arguments, item_tournament)
+            execution = recorded.get(item.index)
+            if execution is not None:
+                status = "executed"
+                status_message = (
+                    f"Executed at v{execution.state_version} (proposal {execution.proposal_id})."
+                )
+                item_stale = False
+                stale_reason = None
+            elif group_stale_reason is not None:
+                status = "stale"
+                stale_reason = (
+                    _stale_reason(
+                        base_state_version=item.base_state_version,
+                        base_tournament_id=item.base_tournament_id,
+                        base_tournament=item.base_tournament,
+                        current=current,
+                    )
+                    or group_stale_reason
+                )
+                status_message = stale_reason
+                item_stale = True
+            else:
+                status = "pending"
+                status_message = "Pending confirmation."
+                item_stale = False
+                stale_reason = None
+            item_reviews.append(
+                PendingGroupItemReview(
+                    index=item.index,
+                    proposal_id=item.proposal_id,
+                    operation=item.operation,
+                    description=item.description,
+                    actor_id=item.context.actor.identifier,
+                    actor_name=item.context.actor.display_name,
+                    source=item.context.source.value,
+                    confirmation_policy=item.confirmation_policy.value,
+                    base_state_version=item.base_state_version,
+                    target_state_version=item.target_state_version,
+                    status=status,
+                    status_message=status_message,
+                    is_stale=item_stale,
+                    stale_reason=stale_reason,
+                    resolved=resolved,
+                    arguments=_argument_pairs(item.arguments),
+                    change_details=_change_detail_pairs(item.change_details),
+                )
+            )
+        items = tuple(item_reviews)
+        group_resolved: list[str] = []
+        group_arguments: list[tuple[str, str]] = []
+        group_change_details: list[tuple[str, str]] = []
+        for item_review in items:
+            prefix = f"Item {item_review.index} ({item_review.proposal_id})"
+            group_resolved.extend(f"{prefix}: {line}" for line in item_review.resolved)
+            group_arguments.extend(
+                (f"item[{item_review.index}].{key}", value) for key, value in item_review.arguments
+            )
+            group_change_details.extend(
+                (f"item[{item_review.index}].{key}", value)
+                for key, value in item_review.change_details
+            )
+        failures = tuple(_failure_review(failure) for failure in group.failures)
+        preview = group.preview
+        summary = (
+            f"{len(items)} accepted item(s), {len(failures)} planning failure(s), "
+            f"policy {preview.confirmation_policy.value}"
+        )
+        return PendingReviewItem(
+            review_id=f"{PendingReviewKind.GROUP.value}:{group.group_id}",
+            kind=PendingReviewKind.GROUP,
+            proposal_id=None,
+            group_id=group.group_id,
+            operation="proposal_group",
+            operations=tuple(item.operation for item in group.items),
+            description=(
+                f"Sequential group with {len(items)} accepted item(s) and "
+                f"{len(failures)} planning failure(s)"
+            ),
+            actor_id=preview.actor.identifier,
+            actor_name=preview.actor.display_name,
+            source=preview.source.value,
+            confirmation_policy=preview.confirmation_policy.value,
+            base_state_version=preview.base_state_version,
+            base_tournament_id=(
+                None if preview.base_tournament_id is None else str(preview.base_tournament_id)
+            ),
+            target_state_version=preview.target_state_version,
+            is_stale=group_stale_reason is not None,
+            stale_reason=group_stale_reason,
+            summary=summary,
+            resolved=tuple(group_resolved),
+            arguments=tuple(group_arguments),
+            change_details=tuple(group_change_details),
+            items=items,
+            failures=failures,
+        )
+
+    def pending_reviews(self) -> tuple[PendingReviewItem, ...]:
+        """List pending single proposals and sequential groups for review.
+
+        Executed/rejected items are excluded; stale entries remain inspectable with a
+        clear stale reason and cannot mutate state on confirmation.
+        """
+
+        service = self._require_service()
+        client = self._require_client()
+        try:
+            current = service.get_tournament()
+        except TournamentNotFoundError:
+            current = None
+        reviews: list[PendingReviewItem] = []
+        for proposal in client.list_proposals():
+            if proposal.proposal_id in self._dismissed_proposal_ids:
+                continue
+            if client.get_proposal_execution(proposal.proposal_id) is not None:
+                continue
+            reviews.append(self._pending_proposal_review(proposal, current))
+        for group in client.list_groups():
+            if group.group_id in self._dismissed_group_ids:
+                continue
+            if client.is_group_executed(group.group_id):
+                continue
+            reviews.append(self._pending_group_review(group, current))
+        return tuple(reviews)
+
+    @staticmethod
+    def _action_item_result(
+        item: ProposalGroupItemExecutionResult,
+    ) -> PendingActionItemResult:
+        if item.ok:
+            if item.already_executed:
+                message = f"Already executed at v{item.state_version}."
+            else:
+                message = f"Executed at v{item.state_version}."
+        elif item.failure is not None:
+            message = (
+                f"{item.failure.error_name} [{item.failure.error_category.value}]: "
+                f"{item.failure.message}"
+            )
+        else:
+            message = item.status.value
+        failure = item.failure
+        return PendingActionItemResult(
+            index=item.index,
+            proposal_id=item.proposal_id,
+            operation=item.operation,
+            status=item.status.value,
+            ok=item.ok,
+            already_executed=item.already_executed,
+            state_version=item.state_version,
+            message=message,
+            error_type=None if failure is None else failure.error_type,
+            error_category=(None if failure is None else failure.error_category.value),
+            error_field=None if failure is None else failure.field,
+        )
+
+    def _stale_proposal_outcome(
+        self,
+        proposal_id: str,
+        error: StaleProposalError,
+        previous_version: int | None,
+    ) -> PendingActionOutcome:
+        message = f"Proposal {proposal_id} is stale; no changes applied. {error}"
+        self._sync_snapshot(message)
+        return PendingActionOutcome(
+            review_id=f"{PendingReviewKind.PROPOSAL.value}:{proposal_id}",
+            kind=PendingReviewKind.PROPOSAL,
+            action="confirm",
+            status=PendingActionStatus.STALE,
+            ok=False,
+            message=message,
+            proposal_id=proposal_id,
+            state_version=self._tournament.state_version if self._tournament is not None else None,
+            previous_version=previous_version,
+            error_type=f"{type(error).__module__}.{type(error).__qualname__}",
+            error_category="state_conflict",
+        )
+
+    def confirm_pending_proposal(self, proposal_id: str) -> PendingActionOutcome:
+        """Explicitly confirm a single pending proposal via ProposalClient handler."""
+
+        client = self._require_client()
+        if proposal_id in self._dismissed_proposal_ids:
+            raise SessionError(f"Proposal {proposal_id!r} was already rejected/dismissed.")
+        previous_version = self._require_tournament().state_version
+        try:
+            execution = client.execute(proposal_id, handler=_ApproveProposalHandler())
+        except StaleProposalError as error:
+            return self._stale_proposal_outcome(proposal_id, error, previous_version)
+        except (ApplicationError, DomainError, ValueError) as error:
+            message = f"Could not confirm proposal {proposal_id}: {error}"
+            self._sync_snapshot(message)
+            return PendingActionOutcome(
+                review_id=f"{PendingReviewKind.PROPOSAL.value}:{proposal_id}",
+                kind=PendingReviewKind.PROPOSAL,
+                action="confirm",
+                status=PendingActionStatus.FAILED,
+                ok=False,
+                message=message,
+                proposal_id=proposal_id,
+                state_version=(
+                    self._tournament.state_version if self._tournament is not None else None
+                ),
+                previous_version=previous_version,
+                error_type=f"{type(error).__module__}.{type(error).__qualname__}",
+                error_category="application_error",
+            )
+        actor = execution.audit_entry.actor if execution.audit_entry is not None else None
+        source = execution.audit_entry.source if execution.audit_entry is not None else None
+        if execution.already_executed:
+            status = PendingActionStatus.ALREADY_EXECUTED
+            message = (
+                f"Proposal {proposal_id} ({execution.operation}) was already executed at "
+                f"v{execution.state_version}; no changes applied."
+            )
+        else:
+            status = PendingActionStatus.EXECUTED
+            attribution = ""
+            if actor is not None and source is not None:
+                attribution = (
+                    f" (actor {actor.display_name} [{actor.identifier}], source {source.value})"
+                )
+            message = (
+                f"Confirmed proposal {proposal_id} ({execution.operation}) at "
+                f"v{execution.state_version}{attribution}."
+            )
+        self._apply_snapshot(execution.tournament, message)
+        return PendingActionOutcome(
+            review_id=f"{PendingReviewKind.PROPOSAL.value}:{proposal_id}",
+            kind=PendingReviewKind.PROPOSAL,
+            action="confirm",
+            status=status,
+            ok=True,
+            message=message,
+            proposal_id=proposal_id,
+            state_version=execution.state_version,
+            previous_version=previous_version,
+            execution=execution,
+        )
+
+    def confirm_pending_group(self, group_id: str) -> PendingActionOutcome:
+        """Explicitly confirm all accepted items in a pending E7.1 group in order."""
+
+        client = self._require_client()
+        if group_id in self._dismissed_group_ids:
+            raise SessionError(f"Proposal group {group_id!r} was already rejected/dismissed.")
+        previous_version = self._require_tournament().state_version
+        try:
+            result = client.execute_group(group_id, handler=_ApproveGroupHandler())
+        except StaleProposalError as error:
+            message = f"Proposal group {group_id} is stale; no changes applied. {error}"
+            self._sync_snapshot(message)
+            return PendingActionOutcome(
+                review_id=f"{PendingReviewKind.GROUP.value}:{group_id}",
+                kind=PendingReviewKind.GROUP,
+                action="confirm",
+                status=PendingActionStatus.STALE,
+                ok=False,
+                message=message,
+                group_id=group_id,
+                state_version=(
+                    self._tournament.state_version if self._tournament is not None else None
+                ),
+                previous_version=previous_version,
+                error_type=f"{type(error).__module__}.{type(error).__qualname__}",
+                error_category="state_conflict",
+            )
+        except (ApplicationError, DomainError, ValueError) as error:
+            message = f"Could not confirm proposal group {group_id}: {error}"
+            self._sync_snapshot(message)
+            return PendingActionOutcome(
+                review_id=f"{PendingReviewKind.GROUP.value}:{group_id}",
+                kind=PendingReviewKind.GROUP,
+                action="confirm",
+                status=PendingActionStatus.FAILED,
+                ok=False,
+                message=message,
+                group_id=group_id,
+                state_version=(
+                    self._tournament.state_version if self._tournament is not None else None
+                ),
+                previous_version=previous_version,
+                error_type=f"{type(error).__module__}.{type(error).__qualname__}",
+                error_category="application_error",
+            )
+        item_results = tuple(self._action_item_result(item) for item in result.items)
+        failure_reviews = tuple(_failure_review(failure) for failure in result.failures)
+        executed_count = sum(
+            1 for item in result.items if item.status is ProposalGroupItemExecutionStatus.EXECUTED
+        )
+        already_count = sum(
+            1
+            for item in result.items
+            if item.status is ProposalGroupItemExecutionStatus.ALREADY_EXECUTED
+        )
+        stale_count = sum(
+            1 for item in result.items if item.status is ProposalGroupItemExecutionStatus.STALE
+        )
+        failed_count = sum(
+            1 for item in result.items if item.status is ProposalGroupItemExecutionStatus.FAILED
+        )
+        planning_failures = len(result.planning_failures)
+        if result.ok:
+            status = (
+                PendingActionStatus.ALREADY_EXECUTED
+                if result.already_executed
+                else PendingActionStatus.EXECUTED
+            )
+            ok = True
+        elif any(item.ok for item in result.items):
+            status = PendingActionStatus.PARTIAL
+            ok = False
+        elif result.items and all(item.stale for item in result.items):
+            status = PendingActionStatus.STALE
+            ok = False
+        else:
+            status = PendingActionStatus.FAILED
+            ok = False
+        state_version = (
+            result.state_version
+            if result.state_version is not None
+            else (self._tournament.state_version if self._tournament is not None else None)
+        )
+        message = (
+            f"Group {group_id}: {executed_count} executed, {already_count} already executed, "
+            f"{stale_count} stale, {failed_count} failed, {planning_failures} planning "
+            f"failure(s)."
+        )
+        if result.tournament is not None:
+            self._apply_snapshot(result.tournament, message)
+        else:
+            self._sync_snapshot(message)
+        return PendingActionOutcome(
+            review_id=f"{PendingReviewKind.GROUP.value}:{group_id}",
+            kind=PendingReviewKind.GROUP,
+            action="confirm",
+            status=status,
+            ok=ok,
+            message=message,
+            group_id=group_id,
+            state_version=state_version,
+            previous_version=previous_version,
+            group_execution=result,
+            items=item_results,
+            failures=failure_reviews,
+            error_type=(
+                None if ok else "dornkirk.application.proposals.ProposalGroupExecutionResult"
+            ),
+            error_category=(
+                None
+                if ok
+                else ("partial" if status is PendingActionStatus.PARTIAL else status.value)
+            ),
+        )
+
+    def reject_pending_proposal(self, proposal_id: str) -> PendingActionOutcome:
+        """Reject/dismiss a pending proposal without execution or mutation."""
+
+        client = self._require_client()
+        try:
+            proposal = client.get_proposal(proposal_id)
+        except ApplicationError as error:
+            raise SessionError(f"Unknown pending proposal {proposal_id!r}: {error}") from error
+        current_version = self._require_tournament().state_version
+        execution = client.get_proposal_execution(proposal_id)
+        if execution is not None:
+            message = (
+                f"Proposal {proposal_id} was already executed at v{execution.state_version}; "
+                "it cannot be rejected."
+            )
+            self.status_note = message
+            return PendingActionOutcome(
+                review_id=f"{PendingReviewKind.PROPOSAL.value}:{proposal_id}",
+                kind=PendingReviewKind.PROPOSAL,
+                action="reject",
+                status=PendingActionStatus.ALREADY_EXECUTED,
+                ok=False,
+                message=message,
+                proposal_id=proposal_id,
+                state_version=current_version,
+                previous_version=current_version,
+            )
+        self._dismissed_proposal_ids.add(proposal_id)
+        message = (
+            f"Rejected proposal {proposal_id} ({proposal.operation}); no state, version, "
+            f"or audit changes (v{current_version})."
+        )
+        self.status_note = message
+        return PendingActionOutcome(
+            review_id=f"{PendingReviewKind.PROPOSAL.value}:{proposal_id}",
+            kind=PendingReviewKind.PROPOSAL,
+            action="reject",
+            status=PendingActionStatus.REJECTED,
+            ok=True,
+            message=message,
+            proposal_id=proposal_id,
+            state_version=current_version,
+            previous_version=current_version,
+        )
+
+    def reject_pending_group(self, group_id: str) -> PendingActionOutcome:
+        """Reject/dismiss a pending proposal group without execution or mutation."""
+
+        client = self._require_client()
+        try:
+            group = client.get_group(group_id)
+        except ApplicationError as error:
+            raise SessionError(f"Unknown pending group {group_id!r}: {error}") from error
+        current_version = self._require_tournament().state_version
+        if client.is_group_executed(group_id):
+            message = (
+                f"Proposal group {group_id} has already executed all accepted items; "
+                "it cannot be rejected."
+            )
+            self.status_note = message
+            return PendingActionOutcome(
+                review_id=f"{PendingReviewKind.GROUP.value}:{group_id}",
+                kind=PendingReviewKind.GROUP,
+                action="reject",
+                status=PendingActionStatus.ALREADY_EXECUTED,
+                ok=False,
+                message=message,
+                group_id=group_id,
+                state_version=current_version,
+                previous_version=current_version,
+            )
+        self._dismissed_group_ids.add(group_id)
+        message = (
+            f"Rejected proposal group {group_id} ({len(group.items)} accepted item(s)); "
+            f"no state, version, or audit changes (v{current_version})."
+        )
+        self.status_note = message
+        return PendingActionOutcome(
+            review_id=f"{PendingReviewKind.GROUP.value}:{group_id}",
+            kind=PendingReviewKind.GROUP,
+            action="reject",
+            status=PendingActionStatus.REJECTED,
+            ok=True,
+            message=message,
+            group_id=group_id,
+            state_version=current_version,
+            previous_version=current_version,
+        )
+
 
 __all__ = [
     "TUI_ACTOR",
@@ -999,6 +2357,13 @@ __all__ = [
     "DisconnectedAssistant",
     "DivisionView",
     "PairingView",
+    "PendingActionItemResult",
+    "PendingActionOutcome",
+    "PendingActionStatus",
+    "PendingFailureReview",
+    "PendingGroupItemReview",
+    "PendingReviewItem",
+    "PendingReviewKind",
     "PlayerEntry",
     "RefreshResult",
     "ResultsView",
@@ -1006,6 +2371,9 @@ __all__ = [
     "RosterView",
     "RoundChoice",
     "RoundResultRow",
+    "ScoreBoard",
+    "ScoreEntryView",
+    "ScoreMutationResult",
     "SessionError",
     "SessionHeader",
     "StandaloneRow",
