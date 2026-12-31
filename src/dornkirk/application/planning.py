@@ -306,15 +306,28 @@ def commit_mutation_plan(
     repository: TournamentRepository,
     clock: Clock,
     context: RequestContext,
+    extra_details: AuditDetails = (),
 ) -> Tournament:
     """Atomically commit a planned transition if the repository still matches its base.
 
-    The clock is read only after the base-state check succeeds, and the audit entry is
-    written together with the target snapshot. Applying a plan prepared for an older
+    ``extra_details`` appends attribution or session metadata (for example a proposal
+    identity) to the plan's own audit details without changing the previewed plan. The
+    clock is read only after the base-state and detail checks succeed, and the audit entry
+    is written together with the target snapshot. Applying a plan prepared for an older
     state version raises :class:`StaleStateError` without writing anything; applying a
     create plan to a non-empty repository raises :class:`TournamentAlreadyExistsError`
     without writing anything.
     """
+    combined_details = tuple(plan.details)
+    keys = {key for key, _ in combined_details}
+    for key, _ in extra_details:
+        if not key:
+            raise ValueError("audit detail keys must not be empty")
+        if key in keys:
+            raise ValueError(f"duplicate audit detail key: {key}")
+        keys.add(key)
+    combined_details += tuple(extra_details)
+
     if plan.base_state_version is None:
         try:
             repository.get()
@@ -335,7 +348,7 @@ def commit_mutation_plan(
         operation=plan.audit_operation,
         actor=context.actor,
         source=context.source,
-        details=plan.details,
+        details=combined_details,
     )
     if plan.base_state_version is None:
         repository.create(plan.target, audit_entry)
