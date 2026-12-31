@@ -31,6 +31,8 @@ from dornkirk.domain import (
 )
 from dornkirk.wespa import WespaApiError, WespaPlayerRecord
 
+MAX_DISAMBIGUATION_CANDIDATES = 5
+
 
 def build_default_wespa_directory() -> PlayerDirectory:
     """Build the production read-only WESPA directory adapter."""
@@ -143,6 +145,21 @@ def _exact_name_matches(
     return tuple(candidate for candidate in candidates if _normalize_name(candidate.name) == target)
 
 
+def _partial_name_matches(
+    requested_name: str, candidates: Sequence[WespaPlayerRecord]
+) -> tuple[WespaPlayerRecord, ...]:
+    target = _normalize_name(requested_name)
+    if not target:
+        return ()
+    target_tokens = target.split()
+    return tuple(
+        candidate
+        for candidate in candidates
+        if target in _normalize_name(candidate.name)
+        or all(token in _normalize_name(candidate.name) for token in target_tokens)
+    )
+
+
 def _is_outage(error: WespaApiError) -> bool:
     return error.status is None or error.status == 429 or error.status >= 500
 
@@ -224,34 +241,69 @@ def resolve_wespa_player(
         )
 
     exact = _exact_name_matches(cleaned_name, candidates)
-    if len(exact) != 1:
-        note = (
-            "No exact WESPA name match; candidate selection is required."
-            if not exact
-            else "Multiple exact WESPA name matches; candidate selection is required."
-        )
-        return _unresolved(request, candidates=candidates, note=note)
+    selected: WespaPlayerRecord | None = None
+    selection_candidates: tuple[WespaPlayerRecord, ...] = ()
+    note: str | None = None
+    if len(exact) == 1:
+        selected = exact[0]
+    elif len(exact) > 1:
+        selection_candidates = exact
+        if len(exact) > MAX_DISAMBIGUATION_CANDIDATES:
+            note = (
+                f"Too many exact WESPA name matches ({len(exact)}); refine the name "
+                "or supply a WESPA ID."
+            )
+            selection_candidates = ()
+        else:
+            note = "Multiple exact WESPA name matches; candidate selection is required."
+        return _unresolved(request, candidates=selection_candidates, note=note)
+    else:
+        partial = _partial_name_matches(cleaned_name, candidates)
+        if len(partial) == 1:
+            selected = partial[0]
+        elif len(partial) > MAX_DISAMBIGUATION_CANDIDATES:
+            return _unresolved(
+                request,
+                note=(
+                    f"Too many partial WESPA name matches ({len(partial)}); refine the "
+                    "name or supply a WESPA ID."
+                ),
+            )
+        elif partial:
+            return _unresolved(
+                request,
+                candidates=partial,
+                note=("Multiple partial WESPA name matches; candidate selection is required."),
+            )
+        else:
+            return _unresolved(
+                request,
+                note="No WESPA name match; check the name or supply a WESPA ID.",
+            )
 
-    selected = exact[0]
+    if selected is None:
+        raise AssertionError("selected candidate is missing")
     try:
         record = directory.lookup_player(selected.player_id)
     except ValueError as exc:
         return _unresolved(
             request,
-            candidates=candidates,
+            candidates=selection_candidates,
             error=_error_text(exc),
         )
     except WespaApiError as exc:
         return _unresolved(
             request,
-            candidates=candidates,
+            candidates=selection_candidates,
             error=_error_text(exc),
             api_unavailable=_is_outage(exc),
         )
+    resolved_note = "Matched unique partial WESPA name candidate." if not exact else None
     return WespaResolution(
         requested_name=cleaned_name,
         record=record,
         candidates=candidates,
+        note=resolved_note,
         retrieved_at=source_clock.now(),
     )
 

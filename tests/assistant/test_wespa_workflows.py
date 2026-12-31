@@ -276,3 +276,66 @@ def test_start_proposal_is_not_created_while_a_player_is_unverified() -> None:
     assert "unverified" in str(start.error).lower()
     assert "Unresolved Player" in str(start.error)
     assert client.list_proposals() == ()
+
+
+def test_workflows_use_unique_partial_match_and_verify_chosen_candidate() -> None:
+    service, client, division_id = _setup()
+    unique_directory = FakePlayerDirectory((_record("3039", "Alice Example", rating=1777),))
+    runtime = ToolRuntime(
+        client,
+        ASSISTANT,
+        service=service,
+        wespa_directory=unique_directory,
+        clock=_FixedClock(),
+    )
+    partial = runtime.execute(
+        "add_player_with_wespa",
+        {"division_id": str(division_id), "name": "Alice"},
+    )
+    assert partial.ok, partial.error
+    alice = service.get_tournament().divisions[0].players[0]
+    assert alice.details.name == "Alice Example"
+    assert alice.details.wespa_id == "3039"
+    assert alice.details.wespa_validation.status is WespaValidationStatus.VERIFIED
+
+    ambiguous_directory = FakePlayerDirectory(
+        (
+            _record("1", "Bob Example", rating=1800),
+            _record("2", "Bobby Tables", rating=1700),
+        )
+    )
+    ambiguous_runtime = ToolRuntime(
+        client,
+        ASSISTANT,
+        service=service,
+        wespa_directory=ambiguous_directory,
+        clock=_FixedClock(),
+    )
+    ambiguous = ambiguous_runtime.execute(
+        "add_player_with_wespa",
+        {"division_id": str(division_id), "name": "Bob"},
+    )
+    assert ambiguous.ok, ambiguous.error
+    bob = next(
+        player
+        for player in service.get_tournament().divisions[0].players
+        if player.details.name == "Bob"
+    )
+    assert bob.details.wespa_validation.status is WespaValidationStatus.UNVERIFIED
+    payload = _content(ambiguous)["result"]
+    assert [candidate["player_id"] for candidate in payload["players"][0]["candidates"]] == [
+        "1",
+        "2",
+    ]
+
+    chosen = ambiguous_runtime.execute(
+        "verify_player_with_wespa",
+        {"player_id": str(bob.id), "wespa_id": "2"},
+    )
+    assert chosen.ok, chosen.error
+    verified = next(
+        player for player in service.get_tournament().divisions[0].players if player.id == bob.id
+    )
+    assert verified.details.name == "Bobby Tables"
+    assert verified.details.wespa_id == "2"
+    assert verified.details.wespa_validation.status is WespaValidationStatus.VERIFIED

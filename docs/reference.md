@@ -119,15 +119,17 @@ and a single SQLite tournament file, a client can:
   open an existing tournament `.db`, create a basic tournament through public application
   APIs (with WESPA-first roster checks when the launcher's directory client is active),
   browse keyboard-first Roster, Pairings, Results, and Standings views by division
-  and round with direct engine values, and use the fast score-entry flow (`e`/`s`) for
+  and round with direct engine values, choose among 2–5 WESPA candidates during create
+  setup, and use the fast score-entry flow (`e`/`s`) for
   record/correct/no-show/spread-correction results that commit immediately for routine
   `NONE` operations through the shared human-attributed `ProposalClient`; review pending
   assistant/human single proposals and E7.1 groups (`v`) with faithful resolved/change
   previews, per-item group results/failures, explicit confirm/reject, stale/offline
   behavior, and no extra model call. Focus the conversation pane (`c`), send natural-
-  language requests with Enter, and see assistant prose separately from full grounded
-  engine query artifacts/results, clarifications/candidates/conflicts, structured errors,
-  and pending proposal/group notifications/links; assistant-created pending work appears
+  language requests with Enter, and view assistant prose in the full-width chat (user
+  messages in blue) with full grounded engine query artifacts/results,
+  clarifications/candidates/conflicts, structured errors, and pending
+  proposal/group notifications/links in the hidden debug view (`d`); assistant-created pending work appears
   in the same Pending Review screen and is confirmed/rejected through the shared client
   without another model call. The default CLI binds a BYOK OpenAI-compatible provider from
   the E7.4 environment loader when configured and otherwise stays explicitly disconnected
@@ -184,8 +186,8 @@ Remaining limitations:
   given).
 - WESPA interchange/reporting (E9) is implemented locally: deterministic printable HTML
   reports; read-only WESPA player lookup with durable validation provenance; WESPA-first
-  setup registration (unique exact matches verified automatically, unresolved/outage
-  players unverified) with a start gate requiring every player to be verified or
+  setup registration (unique exact/partial matches verified automatically, 2–5 matches
+  offered as choices, unresolved/outage players unverified) with a start gate requiring every player to be verified or
   explicitly confirmed new/unrated; explicit confirmed-new handling; and preflighted
   `.TOU` export. WESPA does not currently
   accept API submissions, so Dornkirk produces files for email and does not upload or
@@ -324,16 +326,18 @@ focus to the shell view.
   the inputs and screen context and never partially write state/version/audit history.
   Non-`NONE` direct operations are not auto-approved: they surface a clear message and
   leave the proposal pending for the explicit review flow.
-- **Conversation dock (`c`, Enter):** a full-width dock at the bottom of the shell shows
-  status, a scrollable transcript and a separate structured-results panel side by side,
+- **Conversation dock (`c`, Enter; `d` debug):** a full-width dock at the bottom of the
+  shell shows status, a full-width scrollable transcript with user messages in blue,
   progress/busy text, the global status line, and a full-width single-line input at the
-  bottom. The structured browser remains above it. Pressing `c` focuses the input; Enter
-  submits without blocking the UI event loop (the
-  provider/tool turn runs in a worker thread while the event loop can still browse/update
-  progress). Assistant prose and grounded structured outputs are displayed independently:
-  full engine query-result JSON (official standings/tables/numbers), clarification
-  candidates and same-board conflict claims, structured errors, and pending proposal/group
-  cards/IDs with a `v` review link. Conversation history is memory-only and scoped to the
+  bottom. Tool-call/structured-result details are hidden by default in the Assistant
+  debug overlay (`d`, the Debug button, or command key; `Esc` closes it). The structured
+  browser remains above it. Pressing `c` focuses the input; Enter submits without
+  blocking the UI event loop (the provider/tool turn runs in a worker thread while the
+  event loop can still browse/update progress). Assistant prose appears in the chat; the
+  debug view holds full engine query-result JSON (official standings/tables/numbers),
+  clarification candidates and same-board conflict claims, structured errors, and
+  pending proposal/group cards/IDs with a `v` review link. Conversation history is
+  memory-only and scoped to the
   current opened tournament; opening/closing/switching resets the bound `AssistantSession`
   and history, and `TournamentSession.reset_conversation()` clears memory only. General
   assistant mutations remain pending through the shared `ProposalClient` until
@@ -498,11 +502,15 @@ deterministic application operations. The TUI create screen and the two assistan
 workflows share it:
 
 - resolve an explicit WESPA id by exact lookup, or search by name and import only a
-  unique exact canonical-name match (fetching `/v2/player/{id}` and recording verified
-  provenance);
-- add the player unverified when the directory is unavailable, no exact match exists, or
-  multiple exact candidates exist; no candidate is guessed and any manually supplied
-  fields are preserved as placeholders;
+  unique exact canonical-name match or a unique partial-name match (fetching
+  `/v2/player/{id}` and recording verified provenance);
+- if 2–5 exact or partial candidates match, return them as ordered choices and never
+  guess; the create screen shows a candidate chooser (select, leave unverified, or
+  cancel) and the assistant presents the choices for the operator to pick. More than 5
+  matches reports too many and asks for a more specific name or WESPA id;
+- add the player unverified when the directory is unavailable, no match exists,
+  candidates are ambiguous and left unresolved, or more than 5 match; any manually
+  supplied fields are preserved as placeholders;
 - for bulk creation, stop issuing WESPA requests after the first outage and mark the
   remaining players unverified so setup still completes without repeated timeouts;
 - add verified players atomically through the registered `add_wespa_player` mutation

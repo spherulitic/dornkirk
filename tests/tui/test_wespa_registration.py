@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from textual.widgets import Input, Static, TextArea
 
 from dornkirk.application import Actor, ChangeSource, RequestContext
 from dornkirk.domain import (
@@ -12,8 +14,14 @@ from dornkirk.domain import (
 )
 from dornkirk.storage import SqliteTournamentRepository
 from dornkirk.tui import PlayerEntry, TournamentSession
+from dornkirk.tui.app import (
+    CandidateSelectionScreen,
+    DornkirkRootScreen,
+    DornkirkTuiApp,
+)
 from dornkirk.wespa import WespaApiError, WespaPlayerRecord
 from tests.support import FakePlayerDirectory
+from tests.tui.helpers import static_text
 
 RETRIEVED = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
 
@@ -206,3 +214,82 @@ def test_tui_assistant_gateway_adds_verified_player_without_pending_review(
     assert player.details.wespa_id == "3039"
     assert player.details.wespa_validation.status is WespaValidationStatus.VERIFIED
     session.close()
+
+
+def test_tui_create_candidate_chooser_resolves_ambiguous_partial_match(tmp_path: Path) -> None:
+    path = tmp_path / "chooser.db"
+    directory = FakePlayerDirectory(
+        (
+            _record("1", "Bob Example", 1800),
+            _record("2", "Bobby Tables", 1700),
+        )
+    )
+    session = TournamentSession(wespa_directory=directory, clock=_FixedClock())
+
+    async def scenario() -> None:
+        app = DornkirkTuiApp(session=session, startup_path=path, create_new=True)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            root = next(
+                screen
+                for screen in reversed(app.screen_stack)
+                if isinstance(screen, DornkirkRootScreen)
+            )
+            root.query_one("#create-name", Input).value = "Chooser Cup"
+            root.query_one("#create-players", TextArea).text = "Bob"
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+            assert isinstance(app.screen, CandidateSelectionScreen)
+            title = static_text(app.screen.query_one("#candidate-title", Static))
+            assert "Multiple WESPA matches for 'Bob'" in title
+            list_text = (
+                static_text(app.screen.query_one("#candidate-list", Static)) if False else ""
+            )
+            del list_text
+            # Move from the first candidate to the second, then select with Enter.
+            await pilot.press("down", "enter")
+            await pilot.pause()
+            assert session.is_open
+            player = session.tournament.divisions[0].players[0]
+            assert player.details.name == "Bobby Tables"
+            assert player.details.wespa_id == "2"
+            assert player.details.wespa_validation.status is WespaValidationStatus.VERIFIED
+
+    asyncio.run(scenario())
+
+
+def test_tui_create_candidate_chooser_can_leave_player_unverified(tmp_path: Path) -> None:
+    path = tmp_path / "leave-unverified.db"
+    directory = FakePlayerDirectory(
+        (
+            _record("1", "Bob Example", 1800),
+            _record("2", "Bobby Tables", 1700),
+        )
+    )
+    session = TournamentSession(wespa_directory=directory, clock=_FixedClock())
+
+    async def scenario() -> None:
+        app = DornkirkTuiApp(session=session, startup_path=path, create_new=True)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            root = next(
+                screen
+                for screen in reversed(app.screen_stack)
+                if isinstance(screen, DornkirkRootScreen)
+            )
+            root.query_one("#create-name", Input).value = "Manual Cup"
+            root.query_one("#create-players", TextArea).text = "Bob | 1500 | CAN"
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+            assert isinstance(app.screen, CandidateSelectionScreen)
+            await pilot.click("#candidate-leave-button")
+            await pilot.pause()
+            assert session.is_open
+            player = session.tournament.divisions[0].players[0]
+            assert player.details.name == "Bob"
+            assert player.details.wespa_id is None
+            assert player.details.rating == 1500
+            assert player.details.country == "CAN"
+            assert player.details.wespa_validation.status is WespaValidationStatus.UNVERIFIED
+
+    asyncio.run(scenario())
