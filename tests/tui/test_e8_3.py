@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
+from rich.text import Text
 from textual.containers import VerticalScroll
 from textual.pilot import Pilot
 from textual.widgets import DataTable, Input, Static
@@ -40,6 +41,7 @@ from dornkirk.tui import (
     TournamentSession,
 )
 from dornkirk.tui.app import (
+    AssistantDebugScreen,
     DornkirkRootScreen,
     DornkirkTuiApp,
     PendingReviewScreen,
@@ -240,6 +242,19 @@ async def _send_message(
     await _press(pilot, "enter")
     await app.workers.wait_for_complete()
     await pilot.pause()
+
+
+async def _debug_text(
+    pilot: Pilot[None],
+    app: DornkirkTuiApp,
+    shell: ShellPane,
+) -> str:
+    await _press(pilot, "escape")
+    await _press(pilot, "d")
+    assert isinstance(app.screen, AssistantDebugScreen)
+    content = _text(app, "#assistant-debug-content")
+    await _press(pilot, "escape")
+    return content
 
 
 def _gateway_session(gateway: AssistantSessionGateway) -> AssistantSession | None:
@@ -571,9 +586,16 @@ def test_app_assistant_dock_visible_and_full_width_at_compact_size(
             assert region.x == 1
             assert region.width == app.size.width - 2
             assert region.y + region.height <= app.size.height
+            assert scroll.region.x == 1
+            assert scroll.region.width == region.width
             assert scroll.region.height >= 4
             assert log.region.height >= 1
             assert log.region.y < region.y
+            # Structured tool-call details are hidden until explicitly requested.
+            assert not list(shell.query("#assistant-artifacts"))
+            await _press(pilot, "d")
+            assert isinstance(app.screen, AssistantDebugScreen)
+            await _press(pilot, "escape")
 
             await _press(pilot, "c")
             assert app.focused is input_widget
@@ -615,10 +637,17 @@ def test_app_conversation_query_artifacts_and_shortcuts_ignored_while_typing(
             audit_before = session.service.audit_history()
 
             await _send_message(pilot, app, shell, "Show the official standings.")
-            log = static_text(shell.query_one("#conversation-log", Static))
+            log_widget = shell.query_one("#conversation-log", Static)
+            log = static_text(log_widget)
             assert "You: Show the official standings." in log
             assert "Assistant: The leader is definitely somebody else." in log
-            artifacts = static_text(shell.query_one("#assistant-artifacts", Static))
+            content = log_widget.content
+            assert isinstance(content, Text)
+            user_spans = [span for span in content.spans if "blue" in str(span.style)]
+            assert user_spans
+            span = user_spans[0]
+            assert content.plain[span.start : span.end] == "You: Show the official standings."
+            artifacts = await _debug_text(pilot, app, shell)
             assert "get_division_standings" in artifacts
             assert "query_get_division_standings" in artifacts
             assert "Alice" in artifacts
@@ -715,9 +744,7 @@ def test_app_conversation_busy_worker_provider_failure_and_malformed(
                 await _send_message(fail_pilot, fail_app, fail_shell, "Trigger failure")
                 assert fail_session.conversation_turns[-1].ok is False
                 assert fail_session.conversation_turns[-1].errors[0].category == "provider_error"
-                assert "provider_error" in static_text(
-                    fail_shell.query_one("#assistant-artifacts", Static)
-                )
+                assert "provider_error" in await _debug_text(fail_pilot, fail_app, fail_shell)
                 assert "provider endpoint exploded" in static_text(
                     fail_shell.query_one("#status-area", Static)
                 )
@@ -741,8 +768,8 @@ def test_app_conversation_busy_worker_provider_failure_and_malformed(
                 turn = malformed_session.conversation_turns[-1]
                 assert turn.ok is False
                 assert turn.errors[0].category == "malformed_provider_turn"
-                assert "MalformedProviderTurnError" in static_text(
-                    malformed_shell.query_one("#assistant-artifacts", Static)
+                assert "MalformedProviderTurnError" in await _debug_text(
+                    malformed_pilot, malformed_app, malformed_shell
                 )
                 assert not _input_disabled(malformed_shell.query_one("#assistant-input", Input))
 
@@ -777,7 +804,7 @@ def test_app_conversation_pending_confirm_reject_no_provider_calls_and_refresh(
             assert len(provider.requests) == 2
             assert session.tournament.state_version == version_before
             assert session.service.audit_history() == audit_before
-            structured = static_text(shell.query_one("#assistant-artifacts", Static))
+            structured = await _debug_text(pilot, app, shell)
             assert "pending" in structured.lower()
             reviews = session.pending_reviews()
             assert len(reviews) == 1
@@ -907,7 +934,7 @@ def test_app_conversation_group_conflict_clarification_confirms_independently(
                 item for item in turn.clarifications if item.kind == "same_board_conflict"
             )
             assert "board 3" in conflict.message.lower()
-            structured = static_text(shell.query_one("#assistant-artifacts", Static))
+            structured = await _debug_text(pilot, app, shell)
             assert "ambiguous_reference" in structured
             assert "same_board_conflict" in structured
             assert "Intermediate" in structured

@@ -37,7 +37,7 @@ behavior.
 | `reporting` | Implemented (E9) | Pure immutable report models and self-contained printable HTML renderers (pairings, standings, scorecards, index). No engine, storage, network, UI, or LLM dependency; application builds snapshots and official standings. `simulation` inspection HTML remains separate. |
 | `wespa` | Implemented (E9) | Read-only public WESPA player-directory adapter (search/exact lookup, injectable network, typed errors, snapshot digest), immutable player records, and deterministic round-indexed `.TOU` export/preflight/write helpers. No write API, credentials, or automatic upload; external formats stay out of the domain. |
 | `assistant` | Implemented (E7.1-E7.4) | Provider-independent non-streaming provider/message/tool types, scripted/fake provider, registry-derived query/proposal tools plus deterministic reference tools and two immediate WESPA-first setup workflows, schema/type-driven JSON input decoding, bounded deterministic tool results with explicit truncation metadata/full handles, and the bounded memory-only `AssistantSession` turn loop with grounded query artifacts, deterministic clarification/candidate handling, same-board conflict withholding, multi-result E7.1 grouping, and structured turn errors. General proposal tools remain pending-only; the setup add/verify workflows call `application.registration` with an injected read-only directory. E7.4 adds a stdlib-only BYOK OpenAI-compatible/DeepSeek HTTP/JSON adapter with bounded retries/typed errors/credential redaction and a deterministic offline plus opt-in live evaluation harness/metrics. Pure core modules avoid storage/UI and provider SDKs; only the explicit adapter module imports HTTP/env stdlib code. |
-| `tui` | Implemented shell, conversation, score entry, pending review, artifacts (E8.1-E8.3) | Optional Textual front end (`python -m dornkirk.tui`, `dornkirk[tui]`) with an open/create launcher and keyboard-first shell. A UI-agnostic `TournamentSession` controller owns the public SQLite repository lifecycle, shared human/assistant `ProposalClient`, `TournamentService` queries/operations, fast human-attributed score/correction/no-show flows, conversation gateway/scope/history/artifact-open boundaries, and pending single/group review/confirm/reject; panes render roster, pairings, results, standings, score entry, a conversation pane with independent structured engine artifacts/clarifications/pending notifications, faithful pending previews, and external artifact opening through an injectable opener with explicit refresh/help/empty/stale/error/offline states. A provider-independent `tui/assistant.py` gateway adapter binds E7 `AssistantSession` with injectable providers/factories and default CLI BYOK env configuration; no direct SQLite/SQL or provider SDK exists in panes/widgets, Textual stays optional, and artifacts remain separate from TUI/tournament data paths. |
+| `tui` | Implemented shell, conversation, score entry, pending review, artifacts (E8.1-E8.3) | Optional Textual front end (`python -m dornkirk.tui`, `dornkirk[tui]`) with an open/create launcher and keyboard-first shell. A UI-agnostic `TournamentSession` controller owns the public SQLite repository lifecycle, shared human/assistant `ProposalClient`, `TournamentService` queries/operations, fast human-attributed score/correction/no-show flows, conversation gateway/scope/history/artifact-open boundaries, and pending single/group review/confirm/reject; panes render roster, pairings, results, standings, score entry, a full-width conversation pane with blue user messages and hidden-by-default debug overlay for structured engine artifacts/clarifications/pending notifications, faithful pending previews, and external artifact opening through an injectable opener with explicit refresh/help/empty/stale/error/offline states. A provider-independent `tui/assistant.py` gateway adapter binds E7 `AssistantSession` with injectable providers/factories and default CLI BYOK env configuration; no direct SQLite/SQL or provider SDK exists in panes/widgets, Textual stays optional, and artifacts remain separate from TUI/tournament data paths. |
 
 The `pairing` package is self-contained. It uses its own frozen request/result types and
 diagnostics and has no dependency on the domain model, rules, storage, application layer,
@@ -727,14 +727,19 @@ separate files and simulation generation has no TUI dependency.
 `tui/app.py` uses one root screen with open/create/shell panes, modal help, a keyboard-
 first `ScoreEntryScreen`, and a `PendingReviewScreen`. Global keyboard bindings: `1`–`4`
 views, `[`/`]` divisions, `p`/`n` rounds, `e`/`s` score entry, `v` pending review, `c`
-focus conversation, `b` open artifact externally, `r` refresh, `?`/`h` help, `o` close
+focus conversation, `d` assistant debug, `b` open artifact externally, `r` refresh,
+`?`/`h` help, `o` close
 tournament/return to launcher, `q` quit, `Ctrl+Q` force quit; create form uses `Ctrl+S`
 submit and `Escape` back. All single-key actions are guarded while any `Input`/`TextArea`
 has focus; Enter submits conversation input and Escape returns focus to the shell table.
-The `ShellPane` conversation section has status, scrollable transcript, enabled/disabled
-input with busy/progress text, and an independent scrollable structured-results panel
-(full engine result JSON, clarification/candidate/conflict JSON, pending proposal/group
-cards with `v` link and detail, errors); an artifact button/hint shows the path/status.
+The `ShellPane` conversation section has status, a full-width scrollable transcript
+(user messages rendered in blue via safe rich text), and enabled/disabled input with
+busy/progress text. Tool-call and structured-result debug details (full engine result
+JSON, clarification/candidate/conflict JSON, pending proposal/group cards with `v` link
+and detail, errors) are hidden by default in an Assistant debug modal opened by `d` or
+the Debug button; create-time ambiguous WESPA candidates (2–5) use a modal chooser with
+select/leave-unverified/cancel choices before any database is written; an artifact
+button/hint shows the path/status.
 Conversation turns run via a Textual async worker that offloads `send_conversation_message`
 with `asyncio.to_thread`, keeping the UI responsive/deterministic and re-enabling input
 after completion/error; a second submit while busy is ignored with a status message, and

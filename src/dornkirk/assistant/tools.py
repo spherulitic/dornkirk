@@ -181,11 +181,14 @@ def _workflow_tools() -> tuple[ToolDefinition, ...]:
             description=(
                 "Add one player during tournament setup. Resolve division_id first with "
                 "resolve_division. Looks up the player in the WESPA directory by explicit "
-                "wespa_id or by an exact name match, imports canonical verified details when "
-                "uniquely resolved, and otherwise adds the player as unverified (for example "
-                "during a WESPA outage) so verification is required before the tournament can "
-                "start. This setup addition executes immediately instead of creating a pending "
-                "proposal."
+                "wespa_id or by name: a unique exact or unique partial-name match imports "
+                "canonical verified details. If 2-5 candidates match, returns them as choices "
+                "and adds the player unverified without guessing; present the choices to the "
+                "user, ask which player is correct, then call verify_player_with_wespa with "
+                "that player_id and chosen wespa_id. More than 5 matches, no match, or a "
+                "WESPA outage also adds the player unverified so verification is required "
+                "before the tournament can start. This setup addition executes immediately "
+                "instead of creating a pending proposal."
             ),
             input_schema=schema_for_type(AddPlayerWithWespaInput),
             kind=ToolKind.WORKFLOW,
@@ -195,9 +198,12 @@ def _workflow_tools() -> tuple[ToolDefinition, ...]:
             description=(
                 "Verify an existing unverified player during tournament setup. Resolve "
                 "player_id first with resolve_player. Uses explicit wespa_id or searches the "
-                "player's current name, imports canonical details only for a unique exact "
-                "match, and otherwise changes nothing while returning candidates or the lookup "
-                "error. This setup verification executes immediately."
+                "player's current name; a unique exact or unique partial-name match imports "
+                "canonical details. If 2-5 candidates match, returns choices and changes "
+                "nothing: present them to the user, ask which player is correct, then call "
+                "this tool again with the chosen wespa_id. More than 5 matches, no match, or "
+                "a lookup error also changes nothing while returning the reason. This setup "
+                "verification executes immediately."
             ),
             input_schema=schema_for_type(VerifyPlayerWithWespaInput),
             kind=ToolKind.WORKFLOW,

@@ -53,7 +53,9 @@ from dornkirk.application.protocols import Clock
 from dornkirk.application.registration import (
     PlayerDirectory,
     PlayerRegistrationRequest,
+    WespaResolution,
     add_registered_players,
+    resolve_wespa_player,
     resolve_wespa_players,
 )
 from dornkirk.domain import (
@@ -296,6 +298,64 @@ class PlayerEntry:
     wespa_id: str | None = None
     rating: int | None = None
     country: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PlayerCandidateChoice:
+    """One selectable WESPA directory candidate for an ambiguous player."""
+
+    name: str
+    wespa_id: str
+    country: str | None
+    rating: int | None
+
+    @property
+    def label(self) -> str:
+        country = self.country or "-"
+        rating = "-" if self.rating is None else str(self.rating)
+        return f"{self.name} | {country} | rating {rating} | WESPA {self.wespa_id}"
+
+
+@dataclass(frozen=True, slots=True)
+class AmbiguousPlayerChoice:
+    """A player entry with capped WESPA candidates requiring a decision."""
+
+    index: int
+    name: str
+    candidates: tuple[PlayerCandidateChoice, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class PlayerRegistrationPlan:
+    """Reusable preflight resolution for the create-tournament form."""
+
+    requests: tuple[PlayerRegistrationRequest, ...]
+    resolutions: tuple[WespaResolution, ...]
+
+    @property
+    def ambiguous_players(self) -> tuple[AmbiguousPlayerChoice, ...]:
+        choices: list[AmbiguousPlayerChoice] = []
+        for index, (request, resolution) in enumerate(
+            zip(self.requests, self.resolutions, strict=True)
+        ):
+            if resolution.record is not None or not resolution.candidates:
+                continue
+            choices.append(
+                AmbiguousPlayerChoice(
+                    index=index,
+                    name=request.name,
+                    candidates=tuple(
+                        PlayerCandidateChoice(
+                            name=candidate.name,
+                            wespa_id=candidate.player_id,
+                            country=candidate.country,
+                            rating=candidate.rating,
+                        )
+                        for candidate in resolution.candidates
+                    ),
+                )
+            )
+        return tuple(choices)
 
 
 def parse_player_lines(text: str) -> tuple[PlayerEntry, ...]:
@@ -1430,22 +1490,19 @@ class TournamentSession:
             f"Opened {tournament.name!r} from {file_path} (v{tournament.state_version})."
         )
 
-    def create_tournament(
-        self,
-        path: str | Path,
+    @staticmethod
+    def _validate_new_tournament(
         *,
+        path: str | Path,
         name: str,
-        ruleset_identifier: str = "wespa",
-        ruleset_version: str = "0.1",
-        planned_rounds: int = 5,
-        default_bye_spread: int = 100,
-        default_forfeit_spread: int = -100,
-        division_name: str = "Open",
-        players: Sequence[PlayerEntry] = (),
-        artifact_hint: str | Path | None = None,
-    ) -> None:
-        """Create a new tournament database through public application APIs."""
-
+        ruleset_identifier: str,
+        ruleset_version: str,
+        planned_rounds: int,
+        default_bye_spread: int,
+        default_forfeit_spread: int,
+        division_name: str,
+        players: Sequence[PlayerEntry],
+    ) -> tuple[Path, str, RulesetRef, str, tuple[PlayerRegistrationRequest, ...]]:
         raw_path = str(path).strip()
         if not raw_path:
             raise SessionError("Enter a path for the new tournament file.")
@@ -1493,11 +1550,132 @@ class TournamentSession:
                 )
         except Exception as exc:
             raise SessionError(f"Invalid player entry: {exc}") from exc
+        return file_path, cleaned_name, ruleset, cleaned_division, requests
+
+    def prepare_creation(
+        self,
+        path: str | Path,
+        *,
+        name: str,
+        ruleset_identifier: str = "wespa",
+        ruleset_version: str = "0.1",
+        planned_rounds: int = 5,
+        default_bye_spread: int = 100,
+        default_forfeit_spread: int = -100,
+        division_name: str = "Open",
+        players: Sequence[PlayerEntry] = (),
+    ) -> PlayerRegistrationPlan:
+        """Validate the create form and resolve roster entries before any DB write."""
+
+        (
+            _file_path,
+            _cleaned_name,
+            _ruleset,
+            _cleaned_division,
+            requests,
+        ) = self._validate_new_tournament(
+            path=path,
+            name=name,
+            ruleset_identifier=ruleset_identifier,
+            ruleset_version=ruleset_version,
+            planned_rounds=planned_rounds,
+            default_bye_spread=default_bye_spread,
+            default_forfeit_spread=default_forfeit_spread,
+            division_name=division_name,
+            players=players,
+        )
         resolutions = resolve_wespa_players(
             self._wespa_directory,
             requests,
             clock=self._clock,
         )
+        return PlayerRegistrationPlan(requests=requests, resolutions=resolutions)
+
+    def _apply_candidate_selections(
+        self,
+        requests: Sequence[PlayerRegistrationRequest],
+        resolutions: Sequence[WespaResolution],
+        selections: Mapping[int, str],
+    ) -> tuple[WespaResolution, ...]:
+        finalized: list[WespaResolution] = []
+        for index, (request, resolution) in enumerate(zip(requests, resolutions, strict=True)):
+            chosen = selections.get(index)
+            if chosen is None:
+                finalized.append(resolution)
+                continue
+            allowed = {candidate.player_id for candidate in resolution.candidates}
+            if chosen not in allowed:
+                raise SessionError(
+                    f"Selected WESPA candidate {chosen!r} is not a valid choice for "
+                    f"{request.name!r}."
+                )
+            selected_resolution = resolve_wespa_player(
+                self._wespa_directory,
+                PlayerRegistrationRequest(
+                    name=request.name,
+                    wespa_id=chosen,
+                    rating=request.rating,
+                    country=request.country,
+                    display_number=request.display_number,
+                ),
+                clock=self._clock,
+            )
+            finalized.append(selected_resolution)
+        return tuple(finalized)
+
+    def create_tournament(
+        self,
+        path: str | Path,
+        *,
+        name: str,
+        ruleset_identifier: str = "wespa",
+        ruleset_version: str = "0.1",
+        planned_rounds: int = 5,
+        default_bye_spread: int = 100,
+        default_forfeit_spread: int = -100,
+        division_name: str = "Open",
+        players: Sequence[PlayerEntry] = (),
+        artifact_hint: str | Path | None = None,
+        preflight: PlayerRegistrationPlan | None = None,
+        selected_wespa_ids: Mapping[int, str] | None = None,
+    ) -> None:
+        """Create a new tournament database through public application APIs."""
+
+        (
+            file_path,
+            cleaned_name,
+            ruleset,
+            cleaned_division,
+            requests,
+        ) = self._validate_new_tournament(
+            path=path,
+            name=name,
+            ruleset_identifier=ruleset_identifier,
+            ruleset_version=ruleset_version,
+            planned_rounds=planned_rounds,
+            default_bye_spread=default_bye_spread,
+            default_forfeit_spread=default_forfeit_spread,
+            division_name=division_name,
+            players=players,
+        )
+        if preflight is not None:
+            if preflight.requests != requests:
+                raise SessionError(
+                    "Player roster changed during setup; submit the create form again."
+                )
+            resolutions = self._apply_candidate_selections(
+                requests,
+                preflight.resolutions,
+                {} if selected_wespa_ids is None else selected_wespa_ids,
+            )
+        else:
+            if selected_wespa_ids:
+                raise SessionError("Candidate selections require a registration preflight.")
+            resolutions = resolve_wespa_players(
+                self._wespa_directory,
+                requests,
+                clock=self._clock,
+            )
 
         repository: SqliteTournamentRepository | None = None
         created = False
@@ -2773,6 +2951,7 @@ __all__ = [
     "TUI_ACTOR",
     "TUI_CONTEXT",
     "VIEW_NAMES",
+    "AmbiguousPlayerChoice",
     "ArtifactOpenResult",
     "AssistantGateway",
     "AssistantScope",
@@ -2793,7 +2972,9 @@ __all__ = [
     "PendingGroupItemReview",
     "PendingReviewItem",
     "PendingReviewKind",
+    "PlayerCandidateChoice",
     "PlayerEntry",
+    "PlayerRegistrationPlan",
     "RefreshResult",
     "ResultsView",
     "RosterRow",

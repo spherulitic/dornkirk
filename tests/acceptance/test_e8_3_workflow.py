@@ -506,7 +506,9 @@ def test_e8_complete_tui_workflow_acceptance(tmp_path: Path) -> None:
             assert artifact.operation == "get_division_standings"
             assert "Alice" in artifact.result_json
             assert '"points_half_units": 0' in artifact.result_json
-            structured = _text(app, "#assistant-artifacts")
+            await _press(pilot, "d")
+            structured = _text(app, "#assistant-debug-content")
+            await _press(pilot, "escape")
             assert "Grounded engine query artifacts" in structured
             assert "get_division_standings" in structured
             assert "Alice" in structured

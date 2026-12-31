@@ -109,8 +109,14 @@ Grounding and safety rules:
   The two setup workflows add_player_with_wespa and verify_player_with_wespa execute
   immediately and return completed results; use add_player_with_wespa for roster additions
   (never propose_add_player) and verify_player_with_wespa to check an existing unverified
-  player. When either workflow reports an unverified player, explain that the player was
-  added but the tournament cannot start until the player is verified or explicitly
+  player. Name lookup accepts a unique exact or unique partial-name match automatically.
+  If a setup workflow returns 2-5 WESPA candidates, list each candidate's name, country,
+  rating, and WESPA id and ask the user which one is correct; never pick one yourself.
+  After the user chooses, call verify_player_with_wespa with the player's player_id and
+  that wespa_id (do not add the player a second time). If there are more than 5 matches or
+  no match, explain that and suggest a more specific name, a WESPA id, or explicit
+  confirm-new. When either workflow reports an unverified player, explain that the player
+  was added but the tournament cannot start until the player is verified or explicitly
   confirmed new/unrated. Never claim a general proposal succeeded until an external
   confirmation result says so.
 - For multiple independent changes in one request, emit all relevant propose_* tool calls

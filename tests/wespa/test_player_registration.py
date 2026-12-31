@@ -176,7 +176,7 @@ def test_ambiguous_and_missing_matches_add_unverified_without_guessing() -> None
     )[0]
     assert no_match.record is None
     assert no_match.candidates == ()
-    assert no_match.note is not None and "No exact" in no_match.note
+    assert no_match.note is not None and "No WESPA name match" in no_match.note
 
 
 def test_outage_adds_unverified_and_bulk_resolution_stops_after_first_failure() -> None:
@@ -365,3 +365,95 @@ def test_sqlite_reopens_legacy_in_progress_tournament_with_unverified_player(
         loaded.divisions[0].players[0].details.wespa_validation.status
         is WespaValidationStatus.UNVERIFIED
     )
+
+
+def test_unique_partial_name_match_imports_verified_player() -> None:
+    service, division_id = _setup()
+    directory = FakePlayerDirectory(
+        (
+            _record("3039", "Alice Example", rating=1777),
+            _record("4040", "Bob Example", rating=1700),
+        )
+    )
+    request = PlayerRegistrationRequest("Alice", rating=1000, country="CAN")
+    resolution = resolve_wespa_players(directory, (request,), clock=_FixedClock())[0]
+    assert resolution.record == _record("3039", "Alice Example", rating=1777)
+    assert resolution.note is not None and "partial" in resolution.note.lower()
+    assert directory.search_calls == ["Alice"]
+    assert directory.lookup_calls == ["3039"]
+
+    outcome = add_registered_players(
+        service,
+        division_id,
+        (request,),
+        (resolution,),
+        context=HUMAN,
+    )
+    details = _only_player(service)
+    assert details.name == "Alice Example"
+    assert details.wespa_id == "3039"
+    assert details.rating == 1777
+    assert details.country == "USA"
+    assert details.wespa_validation.status is WespaValidationStatus.VERIFIED
+    assert outcome.players[0].validation_status is WespaValidationStatus.VERIFIED
+
+
+def test_multiple_partial_matches_return_capped_choices_without_guessing() -> None:
+    service, division_id = _setup()
+    directory = FakePlayerDirectory(
+        (
+            _record("1", "Bob Example", rating=1800),
+            _record("2", "Bobby Tables", rating=1700),
+        )
+    )
+    request = PlayerRegistrationRequest("Bob", rating=1500, country="CAN")
+    resolution = resolve_wespa_players(directory, (request,), clock=_FixedClock())[0]
+    assert resolution.record is None
+    assert [candidate.player_id for candidate in resolution.candidates] == ["1", "2"]
+    assert resolution.note is not None and "partial" in resolution.note.lower()
+    assert directory.lookup_calls == []
+
+    outcome = add_registered_players(
+        service,
+        division_id,
+        (request,),
+        (resolution,),
+        context=HUMAN,
+    )
+    assert outcome.players[0].validation_status is WespaValidationStatus.UNVERIFIED
+    assert len(outcome.players[0].candidates) == 2
+    details = _only_player(service)
+    assert details.name == "Bob"
+    assert details.wespa_validation.status is WespaValidationStatus.UNVERIFIED
+
+
+def test_more_than_five_partial_matches_report_too_many_without_choices() -> None:
+    records = tuple(
+        _record(str(index), f"Bob Player {index}", rating=1500 + index) for index in range(1, 7)
+    )
+    directory = FakePlayerDirectory(records)
+    request = PlayerRegistrationRequest("Bob")
+    resolution = resolve_wespa_players(directory, (request,), clock=_FixedClock())[0]
+    assert resolution.record is None
+    assert resolution.candidates == ()
+    assert resolution.note is not None and "Too many partial" in resolution.note
+    assert "6" in resolution.note
+    assert directory.lookup_calls == []
+
+
+def test_unique_exact_match_wins_over_other_partial_matches() -> None:
+    directory = FakePlayerDirectory(
+        (
+            _record("1", "Alice Example", rating=1800),
+            _record("2", "Alice Example Jr", rating=1700),
+        )
+    )
+    resolution = resolve_wespa_players(
+        directory,
+        (PlayerRegistrationRequest("Alice Example"),),
+        clock=_FixedClock(),
+    )[0]
+    assert resolution.record is not None
+    assert resolution.record.player_id == "1"
+    assert resolution.note is None
+    assert directory.lookup_calls == ["1"]

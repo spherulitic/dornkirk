@@ -72,9 +72,11 @@ Fill in the create screen:
   ```
 
 Press `Ctrl+S` to create the file. Dornkirk checks the roster against the public WESPA
-player directory while creating it: a unique exact name match imports the canonical
-name, country, rating, and WESPA id with verification provenance. If WESPA is unavailable,
-or a name is ambiguous or not found, the player is still added as **unverified** and
+player directory while creating it: a unique exact or unique partial name match imports
+the canonical name, country, rating, and WESPA id with verification provenance. If 2–5
+players match, Dornkirk shows the choices so you can pick the right one or leave the
+player unverified. If more than 5 match, refine the name or supply a WESPA id; if WESPA
+is unavailable or no match is found, the player is still added as **unverified** and
 must be checked before the tournament can start. Setup may pause briefly while it asks
 WESPA about the roster.
 
@@ -172,6 +174,7 @@ planned rounds, round status, and artifact hint.
 | `e` or `s` | Open score entry for the selected round |
 | `v` | Open pending proposal/group review |
 | `c` | Focus the conversation input (when the assistant is connected) |
+| `d` | Open the hidden assistant debug view (tool calls / structured results) |
 | `b` | Open the configured artifact externally in the system browser/handler |
 | `r` | Refresh from the current tournament snapshot |
 | `?` or `h` | Help overlay (`Escape` or `?` closes) |
@@ -229,26 +232,28 @@ pending view.
 ### Assistant conversation pane
 
 The assistant occupies a full-width dock at the bottom of the screen, separate from the
-structured tournament browser above it. The conversation transcript and structured
-results sit side by side, with the single-line message input spanning the full width at
-the very bottom. If your terminal is small, maximize it or reduce the font size to give
-the transcript more room.
+structured tournament browser above it. The chat transcript is full width, your messages
+are shown in blue, and the single-line message input spans the full width at the very
+bottom. Tool-call and structured-result details are hidden by default in the **Assistant
+debug** view (press `d` or use the Debug button; `Esc` closes it). If your terminal is
+small, maximize it or reduce the font size to give the transcript more room.
 
 To use it, configure a BYOK OpenAI-compatible provider (see below), press `c`, type a
 request, and press `Enter`. While it runs you can keep using the UI; progress is shown in
 the dock.
 
-- Assistant prose appears separately from the **structured results** panel containing
-  official engine query output, standings/pairings numbers, clarifications, conflicts,
-  and errors.
+- Assistant prose appears in the chat; the hidden debug view (`d`) contains full tool
+  call and structured-result details such as official engine query output,
+  standings/pairings numbers, clarifications, conflicts, and errors.
 - Pending proposal/group notifications appear with a link to `v`; confirm or reject them
   there. The assistant can never confirm/execute its own general proposals.
 - During setup, asking the assistant to add a player or verify an existing player checks
-  WESPA and executes immediately, without Pending Review. A unique exact match imports
-  canonical verified data; an outage, ambiguous name, or missing match adds/leaves the
-  player unverified. Asking to confirm someone as new/unrated still creates a pending
-  proposal for explicit approval, and the tournament cannot start until every player is
-  verified or confirmed new.
+  WESPA and executes immediately, without Pending Review. A unique exact or unique
+  partial name match imports canonical verified data; if 2–5 match, the assistant lists
+  the choices and asks you which one to use before applying it. More than 5 matches, an
+  outage, or a missing match leaves the player unverified. Asking to confirm someone as
+  new/unrated still creates a pending proposal for explicit approval, and the tournament
+  cannot start until every player is verified or confirmed new.
 - Conversation history is memory-only and resets when you open/close/switch tournament.
   Nothing is stored in the `.db`, artifacts, or repository.
 - If the provider is missing/failing/malformed, the pane shows a structured error; all

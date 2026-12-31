@@ -9,18 +9,22 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 
+from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widget import Widget
-from textual.widgets import Button, DataTable, Footer, Header, Input, Static, TextArea
+from textual.widgets import Button, DataTable, Footer, Header, Input, OptionList, Static, TextArea
+from textual.widgets.option_list import Option
 
 from dornkirk.tui.session import (
     VIEW_NAMES,
+    AmbiguousPlayerChoice,
     AssistantStatus,
     ConversationTurn,
     DisconnectedAssistant,
@@ -29,6 +33,7 @@ from dornkirk.tui.session import (
     PendingReviewItem,
     PendingReviewKind,
     PlayerEntry,
+    PlayerRegistrationPlan,
     ScoreBoard,
     SessionError,
     TournamentSession,
@@ -58,9 +63,11 @@ Conversation (c focuses the input; Enter sends)
   c        Focus the conversation input when an assistant is available
   Enter    Send the typed message (send happens off the UI event loop;
            busy/progress is shown; failures and structured errors display)
-  The conversation pane shows assistant prose separately from grounded
-  engine query artifacts/results, clarification candidates, pending
-  proposal/group IDs (press v to review/confirm/reject), and errors.
+  d        Open the hidden Assistant debug view with full tool-call and
+           structured-result details for the latest turn (Esc closes)
+  Your messages are shown in blue in the full-width chat.
+  The conversation pane shows assistant prose, clarification candidates,
+  pending proposal/group IDs (press v to review/confirm/reject), and errors.
   History is memory-only and reset when a tournament is opened/closed.
   Single-key shortcuts are ignored while typing in any input field.
   Structured browsing, score entry, pending review, and artifact opening
@@ -96,6 +103,10 @@ Create/open notes
   division, and optional player lines:
       Name | rating | country | wespa_id
   In the create form use Ctrl+S to submit and Escape to go back.
+  WESPA lookup accepts a unique partial-name match automatically; when a
+  name matches 2-5 players, a chooser asks which player to use (or leaves
+  the entry unverified). More than 5 matches require a more specific name
+  or a WESPA id.
   Escape or ? closes this help.
 
 Assistant / BYOK
@@ -123,34 +134,40 @@ def _tui_app(widget: Widget) -> DornkirkTuiApp:
     return app
 
 
-def _format_conversation_log(turns: Sequence[ConversationTurn]) -> str:
+USER_MESSAGE_STYLE = "bold blue"
+
+
+def _format_conversation_log(turns: Sequence[ConversationTurn]) -> Text:
+    text = Text()
     if not turns:
-        return "No conversation yet."
-    lines: list[str] = []
-    for turn in turns[-12:]:
-        lines.append(f"You: {turn.user_message}")
+        return Text("No conversation yet.")
+    rendered_turns = turns[-12:]
+    for index, turn in enumerate(rendered_turns):
+        text.append(f"You: {turn.user_message}", style=USER_MESSAGE_STYLE)
+        text.append("\n")
         if turn.assistant_text:
-            lines.append(f"Assistant: {turn.assistant_text}")
+            text.append(f"Assistant: {turn.assistant_text}\n")
         else:
-            lines.append("Assistant: (no prose returned)")
+            text.append("Assistant: (no prose returned)\n")
         for artifact in turn.query_artifacts:
-            lines.append(
+            text.append(
                 f"  [query] {artifact.operation} ({artifact.tool_name}) "
-                f"handle {artifact.result_handle}"
+                f"handle {artifact.result_handle}\n"
             )
         for clarification in turn.clarifications:
-            lines.append(f"  [clarification/{clarification.kind}] {clarification.message}")
+            text.append(f"  [clarification/{clarification.kind}] {clarification.message}\n")
         for note in turn.pending_notifications:
-            lines.append(
+            text.append(
                 f"  [{note.kind} pending] {note.identifier} {note.operation} "
-                f"[policy {note.confirmation_policy}] — press v to review"
+                f"[policy {note.confirmation_policy}] — press v to review\n"
             )
         for error in turn.errors:
-            lines.append(f"  [error/{error.category}] {error.name}: {error.message}")
+            text.append(f"  [error/{error.category}] {error.name}: {error.message}\n")
         for conflict in turn.conflicts:
-            lines.append(f"  [conflict] {conflict}")
-        lines.append("")
-    return "\n".join(lines).rstrip()
+            text.append(f"  [conflict] {conflict}\n")
+        if index + 1 < len(rendered_turns):
+            text.append("\n")
+    return text
 
 
 def _format_conversation_structured(turns: Sequence[ConversationTurn]) -> str:
@@ -249,15 +266,13 @@ class DornkirkTuiApp(App[None]):
     #assistant-header { height: 1; }
     #conversation-title { width: 1fr; text-style: bold; height: 1; }
     #artifact-button { width: 22; height: 1; min-width: 22; border: none; padding: 0; }
-    #assistant-columns { height: 1fr; }
-    #conversation-scroll, #assistant-artifact-scroll {
+    #debug-button { width: 12; height: 1; min-width: 12; border: none; padding: 0; }
+    #conversation-scroll {
         width: 1fr;
         height: 1fr;
         border: solid $primary;
         padding: 0 1;
-        margin-right: 1;
     }
-    #assistant-artifact-scroll { margin-right: 0; }
     #assistant-input {
         width: 1fr;
         height: 1;
@@ -265,7 +280,7 @@ class DornkirkTuiApp(App[None]):
         padding: 0 1;
         background: $boost;
     }
-    #conversation-log, #assistant-artifacts { height: auto; }
+    #conversation-log { height: auto; }
     #open-pane, #create-pane { height: 1fr; padding: 1 2; }
     #open-form, #create-form { height: auto; }
     .button-row { height: auto; margin-top: 1; }
@@ -282,6 +297,33 @@ class DornkirkTuiApp(App[None]):
     }
     #help-title { text-style: bold; height: auto; }
     #help-text { height: auto; }
+    #assistant-debug-screen, #candidate-dialog {
+        padding: 1 2;
+        background: $surface;
+    }
+    #assistant-debug-title, #candidate-title { text-style: bold; height: auto; }
+    #assistant-debug-subtitle, #candidate-subtitle {
+        color: $text-muted;
+        height: auto;
+        margin-top: 1;
+    }
+    #assistant-debug-scroll {
+        height: 1fr;
+        margin-top: 1;
+        border: solid $primary;
+        padding: 0 1;
+    }
+    #assistant-debug-content { height: auto; }
+    #candidate-dialog {
+        width: 88;
+        height: auto;
+        max-height: 90%;
+        padding: 1 2;
+        border: solid $primary;
+        background: $surface;
+    }
+    #candidate-list { height: auto; max-height: 12; margin-top: 1; }
+    #candidate-hint { color: $text-muted; height: auto; margin-top: 1; }
     #score-screen, #pending-screen {
         padding: 1 2;
         background: $surface;
@@ -387,6 +429,37 @@ class DornkirkTuiApp(App[None]):
         self.show_shell()
         return None
 
+    def prepare_create(
+        self,
+        *,
+        path: str,
+        name: str,
+        ruleset_identifier: str,
+        ruleset_version: str,
+        planned_rounds: int,
+        default_bye_spread: int,
+        default_forfeit_spread: int,
+        division_name: str,
+        players: Sequence[PlayerEntry],
+    ) -> tuple[PlayerRegistrationPlan | None, str | None]:
+        """Validate the create form and preflight roster lookups."""
+
+        try:
+            plan = self.session.prepare_creation(
+                path,
+                name=name,
+                ruleset_identifier=ruleset_identifier,
+                ruleset_version=ruleset_version,
+                planned_rounds=planned_rounds,
+                default_bye_spread=default_bye_spread,
+                default_forfeit_spread=default_forfeit_spread,
+                division_name=division_name,
+                players=players,
+            )
+        except SessionError as exc:
+            return None, str(exc)
+        return plan, None
+
     def try_create(
         self,
         *,
@@ -399,6 +472,8 @@ class DornkirkTuiApp(App[None]):
         default_forfeit_spread: int,
         division_name: str,
         players: Sequence[PlayerEntry],
+        preflight: PlayerRegistrationPlan | None = None,
+        selected_wespa_ids: dict[int, str] | None = None,
     ) -> str | None:
         """Create a tournament from a pane; returns an error message on failure."""
 
@@ -414,6 +489,8 @@ class DornkirkTuiApp(App[None]):
                 division_name=division_name,
                 players=players,
                 artifact_hint=self._artifact_hint,
+                preflight=preflight,
+                selected_wespa_ids=selected_wespa_ids,
             )
         except SessionError as exc:
             return str(exc)
@@ -500,12 +577,29 @@ class OpenPane(VerticalScroll):
         _tui_app(self).show_create(initial_path=initial_path)
 
 
+@dataclass(frozen=True, slots=True)
+class _CreateSubmission:
+    path: str
+    name: str
+    ruleset_identifier: str
+    ruleset_version: str
+    planned_rounds: int
+    default_bye_spread: int
+    default_forfeit_spread: int
+    division_name: str
+    players: tuple[PlayerEntry, ...]
+
+
 class CreatePane(VerticalScroll):
     """Basic create-new-tournament form routed through TournamentSession."""
 
     def __init__(self, *, initial_path: str = "") -> None:
         super().__init__(id="create-pane")
         self._initial_path = initial_path
+        self._pending_submission: _CreateSubmission | None = None
+        self._pending_plan: PlayerRegistrationPlan | None = None
+        self._pending_choices: tuple[AmbiguousPlayerChoice, ...] = ()
+        self._pending_selections: dict[int, str] = {}
 
     def compose(self) -> ComposeResult:
         yield Static("Create tournament", id="create-title", classes="splash-title", markup=False)
@@ -580,6 +674,8 @@ class CreatePane(VerticalScroll):
         self.query_one("#create-message", Static).update(message)
 
     def submit(self) -> None:
+        if self._pending_plan is not None:
+            return
         try:
             path = self.query_one("#create-path", Input).value
             name = self.query_one("#create-name", Input).value
@@ -604,8 +700,7 @@ class CreatePane(VerticalScroll):
         except ValueError as exc:
             self.show_message(str(exc))
             return
-
-        error = _tui_app(self).try_create(
+        submission = _CreateSubmission(
             path=path,
             name=name,
             ruleset_identifier=ruleset_identifier,
@@ -616,8 +711,83 @@ class CreatePane(VerticalScroll):
             division_name=division_name,
             players=players,
         )
+        plan, error = _tui_app(self).prepare_create(
+            path=path,
+            name=name,
+            ruleset_identifier=ruleset_identifier,
+            ruleset_version=ruleset_version,
+            planned_rounds=planned_rounds,
+            default_bye_spread=default_bye_spread,
+            default_forfeit_spread=default_forfeit_spread,
+            division_name=division_name,
+            players=players,
+        )
+        if error is not None or plan is None:
+            self.show_message(error or "Could not prepare tournament creation.")
+            return
+        ambiguous = plan.ambiguous_players
+        if not ambiguous:
+            self._finish_create(submission, plan, {})
+            return
+        self._pending_submission = submission
+        self._pending_plan = plan
+        self._pending_choices = ambiguous
+        self._pending_selections = {}
+        self._prompt_next_choice()
+
+    def _prompt_next_choice(self) -> None:
+        if self._pending_plan is None:
+            return
+        if not self._pending_choices:
+            submission = self._pending_submission
+            plan = self._pending_plan
+            selections = dict(self._pending_selections)
+            self._clear_pending()
+            if submission is None or plan is None:
+                return
+            self._finish_create(submission, plan, selections)
+            return
+        ambiguous = self._pending_choices[0]
+        self._pending_choices = self._pending_choices[1:]
+
+        def _chosen(result: str | None) -> None:
+            if result is None:
+                self._clear_pending()
+                self.show_message("Tournament creation cancelled; no file was created.")
+                return
+            if result:
+                self._pending_selections[ambiguous.index] = result
+            self._prompt_next_choice()
+
+        _tui_app(self).push_screen(CandidateSelectionScreen(ambiguous), _chosen)
+
+    def _finish_create(
+        self,
+        submission: _CreateSubmission,
+        plan: PlayerRegistrationPlan,
+        selections: dict[int, str],
+    ) -> None:
+        error = _tui_app(self).try_create(
+            path=submission.path,
+            name=submission.name,
+            ruleset_identifier=submission.ruleset_identifier,
+            ruleset_version=submission.ruleset_version,
+            planned_rounds=submission.planned_rounds,
+            default_bye_spread=submission.default_bye_spread,
+            default_forfeit_spread=submission.default_forfeit_spread,
+            division_name=submission.division_name,
+            players=submission.players,
+            preflight=plan,
+            selected_wespa_ids=selections,
+        )
         if error is not None:
             self.show_message(error)
+
+    def _clear_pending(self) -> None:
+        self._pending_submission = None
+        self._pending_plan = None
+        self._pending_choices = ()
+        self._pending_selections = {}
 
     def go_back(self) -> None:
         initial_path = self.query_one("#create-path", Input).value.strip()
@@ -645,6 +815,139 @@ class HelpScreen(ModalScreen[None]):
             self.action_close_help()
 
     def action_close_help(self) -> None:
+        self.dismiss(None)
+
+
+class AssistantDebugScreen(ModalScreen[None]):
+    """Hidden-by-default view of assistant tool calls and structured results."""
+
+    BINDINGS: ClassVar[list[BindingEntry]] = [
+        Binding("escape", "close_screen", "Close", priority=True),
+        Binding("d", "close_screen", "Close", show=False, priority=True),
+    ]
+
+    def __init__(self, *, content: str) -> None:
+        super().__init__()
+        self._content = content
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="assistant-debug-screen"):
+            yield Static(
+                "Assistant debug — tool calls and structured results",
+                id="assistant-debug-title",
+                markup=False,
+            )
+            yield Static(
+                "Latest assistant turn (hidden from the main chat view).",
+                id="assistant-debug-subtitle",
+                markup=False,
+            )
+            with VerticalScroll(id="assistant-debug-scroll"):
+                yield Static(self._content, id="assistant-debug-content", markup=False)
+            yield Static("Press Escape or d to close.", id="assistant-debug-hint", markup=False)
+            with Horizontal(classes="button-row"):
+                yield Button("Close (Esc)", id="assistant-debug-close")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "assistant-debug-close":
+            event.stop()
+            self.action_close_screen()
+
+    def action_close_screen(self) -> None:
+        self.dismiss(None)
+
+
+class CandidateSelectionScreen(ModalScreen[str | None]):
+    """Choose one WESPA candidate for an ambiguous roster entry.
+
+    Returns the selected WESPA id, an empty string to leave the player
+    unverified, or ``None`` to cancel tournament creation.
+    """
+
+    BINDINGS: ClassVar[list[BindingEntry]] = [
+        Binding("escape", "cancel", "Cancel", priority=True),
+    ]
+
+    def __init__(self, ambiguous: AmbiguousPlayerChoice) -> None:
+        super().__init__()
+        self._ambiguous = ambiguous
+
+    def compose(self) -> ComposeResult:
+        ambiguous = self._ambiguous
+        with Vertical(id="candidate-dialog"):
+            yield Static(
+                f"Multiple WESPA matches for {ambiguous.name!r}",
+                id="candidate-title",
+                markup=False,
+            )
+            yield Static(
+                "Pick the correct WESPA player, leave the player unverified, "
+                "or cancel tournament creation.",
+                id="candidate-subtitle",
+                markup=False,
+            )
+            yield OptionList(
+                *(
+                    Option(
+                        f"{index}. {candidate.label}",
+                        id=str(index),
+                    )
+                    for index, candidate in enumerate(ambiguous.candidates)
+                ),
+                id="candidate-list",
+            )
+            yield Static(
+                "Use Up/Down and Enter to select; buttons act on the highlighted row.",
+                id="candidate-hint",
+                markup=False,
+            )
+            with Horizontal(classes="button-row"):
+                yield Button(
+                    "Select (Enter)",
+                    id="candidate-select-button",
+                    variant="primary",
+                )
+                yield Button("Leave unverified", id="candidate-leave-button")
+                yield Button("Cancel", id="candidate-cancel-button")
+
+    def on_mount(self) -> None:
+        option_list = self.query_one("#candidate-list", OptionList)
+        option_list.focus()
+        if option_list.option_count:
+            option_list.highlighted = 0
+
+    def _selected_wespa_id(self) -> str | None:
+        option_list = self.query_one("#candidate-list", OptionList)
+        option = option_list.highlighted_option
+        if option is None or option.id is None:
+            return None
+        try:
+            index = int(option.id)
+        except ValueError:
+            return None
+        candidates = self._ambiguous.candidates
+        if index < 0 or index >= len(candidates):
+            return None
+        return candidates[index].wespa_id
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        event.stop()
+        wespa_id = self._selected_wespa_id()
+        if wespa_id is not None:
+            self.dismiss(wespa_id)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        if event.button.id == "candidate-select-button":
+            wespa_id = self._selected_wespa_id()
+            if wespa_id is not None:
+                self.dismiss(wespa_id)
+        elif event.button.id == "candidate-leave-button":
+            self.dismiss("")
+        elif event.button.id == "candidate-cancel-button":
+            self.action_cancel()
+
+    def action_cancel(self) -> None:
         self.dismiss(None)
 
 
@@ -1376,13 +1679,11 @@ class ShellPane(Vertical):
                     id="conversation-title",
                     markup=False,
                 )
+                yield Button("Debug (d)", id="debug-button")
                 yield Button("Open artifacts (b)", id="artifact-button")
             yield Static(id="assistant-pane", markup=False)
-            with Horizontal(id="assistant-columns"):
-                with VerticalScroll(id="conversation-scroll"):
-                    yield Static(id="conversation-log", markup=False)
-                with VerticalScroll(id="assistant-artifact-scroll"):
-                    yield Static(id="assistant-artifacts", markup=False)
+            with VerticalScroll(id="conversation-scroll"):
+                yield Static(id="conversation-log", markup=False)
             yield Static(id="assistant-progress", markup=False)
             yield Static(id="status-area", markup=False)
             yield Input(
@@ -1392,10 +1693,12 @@ class ShellPane(Vertical):
             )
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id != "artifact-button":
-            return
-        event.stop()
-        self.open_artifact()
+        if event.button.id == "artifact-button":
+            event.stop()
+            self.open_artifact()
+        elif event.button.id == "debug-button":
+            event.stop()
+            self.open_debug()
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         if event.input.id != "assistant-input":
@@ -1488,6 +1791,11 @@ class ShellPane(Vertical):
         self._render_conversation()
         self.refresh_from_session(status=self._status)
 
+    def open_debug(self) -> None:
+        app = _tui_app(self)
+        content = _format_conversation_structured(app.session.conversation_turns)
+        app.push_screen(AssistantDebugScreen(content=content))
+
     def open_artifact(self) -> None:
         app = _tui_app(self)
         result = app.session.open_artifact()
@@ -1540,9 +1848,6 @@ class ShellPane(Vertical):
         progress_widget.display = bool(progress)
         self.query_one("#conversation-log", Static).update(
             _format_conversation_log(session.conversation_turns)
-        )
-        self.query_one("#assistant-artifacts", Static).update(
-            _format_conversation_structured(session.conversation_turns)
         )
 
     def activate(self) -> None:
@@ -1857,6 +2162,7 @@ class DornkirkRootScreen(Screen[None]):
         Binding("s", "score_entry", "Scores", show=False),
         Binding("v", "pending_reviews", "Pending"),
         Binding("c", "focus_conversation", "Chat"),
+        Binding("d", "assistant_debug", "Debug"),
         Binding("b", "open_artifact", "Artifacts"),
         Binding("[", "previous_division", "Prev division"),
         Binding("]", "next_division", "Next division"),
@@ -1963,6 +2269,10 @@ class DornkirkRootScreen(Screen[None]):
     def action_focus_conversation(self) -> None:
         if self._shortcut_allowed():
             self.query_one(ShellPane).focus_conversation()
+
+    def action_assistant_debug(self) -> None:
+        if self._shortcut_allowed():
+            self.query_one(ShellPane).open_debug()
 
     def action_open_artifact(self) -> None:
         if self._shortcut_allowed():
