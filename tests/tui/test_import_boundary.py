@@ -122,18 +122,35 @@ def test_tui_package_never_imports_assistant_or_sdk_modules() -> None:
         "urllib",
         "http",
         "socket",
-        "dornkirk.assistant",
     }
     violations: list[str] = []
     for path in sorted(TUI_PACKAGE.glob("*.py")):
         for module in sorted(_imported_modules(path)):
-            if (
-                _top_level(module) in forbidden_top
-                or module == "dornkirk.assistant"
-                or module.startswith("dornkirk.assistant.")
-            ):
+            if _top_level(module) in forbidden_top:
                 violations.append(f"{path.name}: imports {module}")
+            if (
+                module == "dornkirk.assistant" or module.startswith("dornkirk.assistant.")
+            ) and path.name != "assistant.py":
+                # Only the dedicated provider-independent gateway adapter may use
+                # the E7 assistant core; panes/controller never import it directly.
+                violations.append(f"{path.name}: imports {module}")
+            if module.startswith("dornkirk.") and module.split(".", maxsplit=1)[0] == "dornkirk":
+                parts = module.split(".")
+                if len(parts) > 1 and parts[1] not in {
+                    "application",
+                    "domain",
+                    "storage",
+                    "tui",
+                    "assistant",
+                }:
+                    violations.append(f"{path.name}: imports {module}")
     assert violations == []
+    gateway_modules = _imported_modules(TUI_PACKAGE / "assistant.py")
+    assert "dornkirk.assistant" in gateway_modules
+    assert "dornkirk.storage" not in gateway_modules
+    assert "dornkirk.tui.app" not in gateway_modules
+    for module in gateway_modules:
+        assert _top_level(module) not in {"openai", "anthropic", "requests", "httpx", "sqlite3"}
 
 
 def test_pyproject_declares_textual_only_as_tui_extra_and_dev_dependency() -> None:

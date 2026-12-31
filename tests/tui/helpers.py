@@ -263,3 +263,63 @@ def table_rows(table: DataTable[str]) -> list[tuple[str, ...]]:
     return [
         tuple(str(cell) for cell in table.get_row_at(index)) for index in range(table.row_count)
     ]
+
+
+def create_conversation_fixture(path: Path) -> None:
+    """Create an in-progress Open division plus a duplicate-name division.
+
+    Open has six players and one started round with three unresolved boards;
+    Intermediate provides a second "Alice"/"Bob" pair for deterministic
+    ambiguous-reference clarification tests. Planned rounds is two so assistant
+    proposals can create/pair/start the next round.
+    """
+
+    with SqliteTournamentRepository.create_file(path) as repository:
+        service = TournamentService(repository)
+        tournament = service.create_tournament(
+            name="Conversation Open",
+            ruleset=RulesetRef("wespa", "0.1"),
+            planned_rounds=2,
+            context=FIXTURE_CONTEXT,
+        )
+        tournament = service.add_division("Open", context=FIXTURE_CONTEXT)
+        tournament = service.add_division("Intermediate", context=FIXTURE_CONTEXT)
+        tournament = _add_players(
+            service,
+            tournament,
+            "Open",
+            [
+                PlayerDetails("Alice", "W1", 1800, "USA"),
+                PlayerDetails("Bob", "W2", 1700, "RSA"),
+                PlayerDetails("Cara", "W3", 1600, "GBR"),
+                PlayerDetails("Dan", "W4", 1500, "USA"),
+                PlayerDetails("Eve", "W5", 1400, "CAN"),
+                PlayerDetails("Frank", "W6", 1300, "AUS"),
+            ],
+        )
+        tournament = _add_players(
+            service,
+            tournament,
+            "Intermediate",
+            [PlayerDetails("Alice"), PlayerDetails("Bob")],
+        )
+        open_id = _division(tournament, "Open").id
+        alice: PlayerId = _player(tournament, "Open", "Alice").id
+        bob: PlayerId = _player(tournament, "Open", "Bob").id
+        cara: PlayerId = _player(tournament, "Open", "Cara").id
+        dan: PlayerId = _player(tournament, "Open", "Dan").id
+        eve: PlayerId = _player(tournament, "Open", "Eve").id
+        frank: PlayerId = _player(tournament, "Open", "Frank").id
+        service.start_tournament(context=FIXTURE_CONTEXT)
+        service.create_round(open_id, context=FIXTURE_CONTEXT)
+        service.set_draft_round(
+            open_id,
+            1,
+            (
+                Board(1, (alice, bob), first_player_id=alice),
+                Board(2, (cara, dan), first_player_id=cara),
+                Board(3, (eve, frank), first_player_id=eve),
+            ),
+            context=FIXTURE_CONTEXT,
+        )
+        service.start_round(open_id, 1, context=FIXTURE_CONTEXT)

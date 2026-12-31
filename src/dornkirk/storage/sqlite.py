@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
@@ -101,6 +102,7 @@ class SqliteTournamentRepository:
         self._path = path
         self._connection = connection
         self._closed = False
+        self._lock = threading.RLock()
 
     @property
     def path(self) -> Path:
@@ -120,7 +122,7 @@ class SqliteTournamentRepository:
 
         connection: sqlite3.Connection | None = None
         try:
-            connection = sqlite3.connect(file_path, isolation_level=None)
+            connection = sqlite3.connect(file_path, isolation_level=None, check_same_thread=False)
             _configure_connection(connection)
             apply_migrations(connection, MIGRATIONS)
         except sqlite3.DatabaseError as exc:
@@ -148,7 +150,7 @@ class SqliteTournamentRepository:
 
         connection: sqlite3.Connection | None = None
         try:
-            connection = sqlite3.connect(file_path, isolation_level=None)
+            connection = sqlite3.connect(file_path, isolation_level=None, check_same_thread=False)
             _configure_connection(connection)
             rows = connection.execute(
                 """
@@ -176,9 +178,10 @@ class SqliteTournamentRepository:
 
     def close(self) -> None:
         """Close the database connection; calling this more than once is safe."""
-        if not self._closed:
-            self._connection.close()
-            self._closed = True
+        with self._lock:
+            if not self._closed:
+                self._connection.close()
+                self._closed = True
 
     def __enter__(self) -> Self:
         return self
@@ -193,43 +196,45 @@ class SqliteTournamentRepository:
 
     def create(self, tournament: Tournament, audit_entry: AuditEntry) -> None:
         """Atomically store the initial tournament state and its creation audit."""
-        validate_create(tournament, audit_entry)
-        try:
-            self._connection.execute("BEGIN IMMEDIATE")
+        with self._lock:
+            validate_create(tournament, audit_entry)
             try:
-                existing = self._connection.execute(
-                    "SELECT 1 FROM tournament WHERE singleton = 1"
-                ).fetchone()
-                if existing is not None:
-                    raise TournamentAlreadyExistsError
-                self._insert_tournament(tournament)
-                self._upsert_divisions(tournament)
-                self._upsert_players(tournament)
-                self._sync_rounds(tournament)
-                self._sync_schedule(tournament)
-                self._sync_prepared_plan(tournament)
-                self._insert_audit(audit_entry)
-                self._connection.execute("COMMIT")
-            except BaseException:
-                self._rollback()
-                raise
-        except sqlite3.DatabaseError as exc:
-            raise TournamentStorageError(
-                f"Could not create tournament in {self._path}: {exc}"
-            ) from exc
+                self._connection.execute("BEGIN IMMEDIATE")
+                try:
+                    existing = self._connection.execute(
+                        "SELECT 1 FROM tournament WHERE singleton = 1"
+                    ).fetchone()
+                    if existing is not None:
+                        raise TournamentAlreadyExistsError
+                    self._insert_tournament(tournament)
+                    self._upsert_divisions(tournament)
+                    self._upsert_players(tournament)
+                    self._sync_rounds(tournament)
+                    self._sync_schedule(tournament)
+                    self._sync_prepared_plan(tournament)
+                    self._insert_audit(audit_entry)
+                    self._connection.execute("COMMIT")
+                except BaseException:
+                    self._rollback()
+                    raise
+            except sqlite3.DatabaseError as exc:
+                raise TournamentStorageError(
+                    f"Could not create tournament in {self._path}: {exc}"
+                ) from exc
 
     def get(self) -> Tournament:
         """Load the complete current tournament state."""
-        try:
-            self._connection.execute("BEGIN")
+        with self._lock:
             try:
-                return self._load_tournament()
-            finally:
-                self._rollback()
-        except sqlite3.DatabaseError as exc:
-            raise InvalidTournamentFileError(
-                f"Could not read tournament from {self._path}: {exc}"
-            ) from exc
+                self._connection.execute("BEGIN")
+                try:
+                    return self._load_tournament()
+                finally:
+                    self._rollback()
+            except sqlite3.DatabaseError as exc:
+                raise InvalidTournamentFileError(
+                    f"Could not read tournament from {self._path}: {exc}"
+                ) from exc
 
     def save(
         self,
@@ -239,59 +244,61 @@ class SqliteTournamentRepository:
         audit_entry: AuditEntry,
     ) -> None:
         """Atomically save the next tournament version and its matching audit entry."""
-        try:
-            self._connection.execute("BEGIN IMMEDIATE")
+        with self._lock:
             try:
-                current = self._load_tournament()
-                validate_save(
-                    current,
-                    tournament,
-                    expected_version=expected_version,
-                    audit_entry=audit_entry,
-                )
-                if tournament.prepared_plan is None:
-                    self._delete_plan_mapping_rows(tournament.id)
-                self._update_tournament(tournament)
-                self._upsert_divisions(tournament)
-                self._upsert_players(tournament)
-                self._sync_rounds(tournament)
-                self._sync_schedule(tournament)
-                self._sync_prepared_plan(tournament)
-                self._delete_missing_children(current, tournament)
-                self._insert_audit(audit_entry)
-                self._connection.execute("COMMIT")
-            except BaseException:
-                self._rollback()
-                raise
-        except sqlite3.DatabaseError as exc:
-            raise TournamentStorageError(
-                f"Could not save tournament to {self._path}: {exc}"
-            ) from exc
+                self._connection.execute("BEGIN IMMEDIATE")
+                try:
+                    current = self._load_tournament()
+                    validate_save(
+                        current,
+                        tournament,
+                        expected_version=expected_version,
+                        audit_entry=audit_entry,
+                    )
+                    if tournament.prepared_plan is None:
+                        self._delete_plan_mapping_rows(tournament.id)
+                    self._update_tournament(tournament)
+                    self._upsert_divisions(tournament)
+                    self._upsert_players(tournament)
+                    self._sync_rounds(tournament)
+                    self._sync_schedule(tournament)
+                    self._sync_prepared_plan(tournament)
+                    self._delete_missing_children(current, tournament)
+                    self._insert_audit(audit_entry)
+                    self._connection.execute("COMMIT")
+                except BaseException:
+                    self._rollback()
+                    raise
+            except sqlite3.DatabaseError as exc:
+                raise TournamentStorageError(
+                    f"Could not save tournament to {self._path}: {exc}"
+                ) from exc
 
     def audit_history(self) -> tuple[AuditEntry, ...]:
         """Load all audit entries in ascending version order."""
-        try:
-            self._connection.execute("BEGIN")
+        with self._lock:
             try:
-                row = self._connection.execute(
-                    "SELECT state_version FROM tournament WHERE singleton = 1"
-                ).fetchone()
-                if row is None:
-                    raise TournamentNotFoundError
-                expected_version = int(row[0])
-                entries = self._load_audit_entries()
-                if [entry.version for entry in entries] != list(range(1, expected_version + 1)):
-                    raise InvalidTournamentFileError(
-                        f"Audit history in {self._path} does not match tournament "
-                        f"state version {expected_version}."
-                    )
-                return entries
-            finally:
-                self._rollback()
-        except sqlite3.DatabaseError as exc:
-            raise InvalidTournamentFileError(
-                f"Could not read audit history from {self._path}: {exc}"
-            ) from exc
+                self._connection.execute("BEGIN")
+                try:
+                    row = self._connection.execute(
+                        "SELECT state_version FROM tournament WHERE singleton = 1"
+                    ).fetchone()
+                    if row is None:
+                        raise TournamentNotFoundError
+                    expected_version = int(row[0])
+                    entries = self._load_audit_entries()
+                    if [entry.version for entry in entries] != list(range(1, expected_version + 1)):
+                        raise InvalidTournamentFileError(
+                            f"Audit history in {self._path} does not match tournament "
+                            f"state version {expected_version}."
+                        )
+                    return entries
+                finally:
+                    self._rollback()
+            except sqlite3.DatabaseError as exc:
+                raise InvalidTournamentFileError(
+                    f"Could not read audit history from {self._path}: {exc}"
+                ) from exc
 
     def _rollback(self) -> None:
         if self._connection.in_transaction:

@@ -7,6 +7,7 @@ optional dependency imported only by this module and the package entry point.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from pathlib import Path
 from typing import ClassVar
@@ -20,6 +21,8 @@ from textual.widgets import Button, DataTable, Footer, Header, Input, Static, Te
 
 from dornkirk.tui.session import (
     VIEW_NAMES,
+    AssistantStatus,
+    ConversationTurn,
     DisconnectedAssistant,
     PendingActionOutcome,
     PendingFailureReview,
@@ -47,7 +50,21 @@ Navigation
   r        Refresh from the current service snapshot
   ? or h   This help
   o        Close this tournament and open/create another
+  b        Open the configured artifact path (HTML file or run directory
+           containing report.html) in the system browser/handler
   q        Quit
+
+Conversation (c focuses the input; Enter sends)
+  c        Focus the conversation input when an assistant is available
+  Enter    Send the typed message (send happens off the UI event loop;
+           busy/progress is shown; failures and structured errors display)
+  The conversation pane shows assistant prose separately from grounded
+  engine query artifacts/results, clarification candidates, pending
+  proposal/group IDs (press v to review/confirm/reject), and errors.
+  History is memory-only and reset when a tournament is opened/closed.
+  Single-key shortcuts are ignored while typing in any input field.
+  Structured browsing, score entry, pending review, and artifact opening
+  all work when the assistant is disconnected or a provider fails.
 
 Score entry (e or s)
   e or s   Open score entry for the selected round (from Pairings, starts
@@ -81,10 +98,12 @@ Create/open notes
   In the create form use Ctrl+S to submit and Escape to go back.
   Escape or ? closes this help.
 
-Assistant
-  The conversation pane remains a disconnected placeholder until E8.3.
-  Structured browsing, refreshing, fast score entry, and pending proposal/
-  group review all work without an assistant/provider.
+Assistant / BYOK
+  Launch with --artifacts PATH to enable external artifact opening (b).
+  Set DORNKIRK_LLM_BASE_URL, DORNKIRK_LLM_MODEL, and DORNKIRK_LLM_API_KEY
+  to connect the default CLI to a BYOK OpenAI-compatible/DeepSeek endpoint;
+  missing/invalid configuration leaves the assistant disconnected with a
+  clear status. Keys and transcripts never enter the tournament database.
 """
 
 
@@ -104,6 +123,101 @@ def _tui_app(widget: Widget) -> DornkirkTuiApp:
     return app
 
 
+def _format_conversation_log(turns: Sequence[ConversationTurn]) -> str:
+    if not turns:
+        return "No conversation yet."
+    lines: list[str] = []
+    for turn in turns[-12:]:
+        lines.append(f"You: {turn.user_message}")
+        if turn.assistant_text:
+            lines.append(f"Assistant: {turn.assistant_text}")
+        else:
+            lines.append("Assistant: (no prose returned)")
+        for artifact in turn.query_artifacts:
+            lines.append(
+                f"  [query] {artifact.operation} ({artifact.tool_name}) "
+                f"handle {artifact.result_handle}"
+            )
+        for clarification in turn.clarifications:
+            lines.append(f"  [clarification/{clarification.kind}] {clarification.message}")
+        for note in turn.pending_notifications:
+            lines.append(
+                f"  [{note.kind} pending] {note.identifier} {note.operation} "
+                f"[policy {note.confirmation_policy}] — press v to review"
+            )
+        for error in turn.errors:
+            lines.append(f"  [error/{error.category}] {error.name}: {error.message}")
+        for conflict in turn.conflicts:
+            lines.append(f"  [conflict] {conflict}")
+        lines.append("")
+    return "\n".join(lines).rstrip()
+
+
+def _format_conversation_structured(turns: Sequence[ConversationTurn]) -> str:
+    if not turns:
+        return "No structured assistant results yet."
+    turn = turns[-1]
+    lines = [
+        "Structured result of latest turn (shown independently of model prose):",
+        f"ok={turn.ok} | iterations={turn.iterations} | tool_calls={turn.tool_call_count} "
+        f"| finish={turn.finish_reason or '-'}",
+    ]
+    if turn.query_artifacts:
+        lines.append("")
+        lines.append(f"Grounded engine query artifacts ({len(turn.query_artifacts)}):")
+        for index, artifact in enumerate(turn.query_artifacts, start=1):
+            lines.append(
+                f"  Artifact {index}: operation={artifact.operation} "
+                f"tool={artifact.tool_name} handle={artifact.result_handle}"
+            )
+            lines.append("  Full engine result JSON:")
+            lines.append(artifact.result_json)
+    else:
+        lines.append("Grounded engine query artifacts: none")
+    if turn.clarifications:
+        lines.append("")
+        lines.append(f"Clarifications / candidates / conflicts ({len(turn.clarifications)}):")
+        for clarification in turn.clarifications:
+            lines.append(
+                f"  - {clarification.kind} "
+                f"(reference={clarification.reference_kind or '-'}, "
+                f"query={clarification.query or '-'}): {clarification.message}"
+            )
+            lines.append(clarification.full_json)
+    if turn.pending_notifications:
+        lines.append("")
+        lines.append(
+            "Pending proposals/groups (confirm/reject with v; no model call needed; "
+            "model cannot confirm):"
+        )
+        for note in turn.pending_notifications:
+            lines.append(
+                f"  - {note.kind} {note.identifier}: {note.operation} "
+                f"[policy {note.confirmation_policy}] {note.description}"
+            )
+            if note.group_id is not None:
+                lines.append(f"    group_id={note.group_id} items={note.item_count}")
+            if note.proposal_ids:
+                lines.append(f"    proposal_ids={', '.join(note.proposal_ids)}")
+            for failure in note.failures:
+                lines.append(f"    planning failure: {failure}")
+            lines.append(note.detail_json)
+    if turn.conflicts:
+        lines.append("")
+        lines.append(f"Conflicts ({len(turn.conflicts)}):")
+        lines.extend(f"  - {conflict}" for conflict in turn.conflicts)
+    if turn.errors:
+        lines.append("")
+        lines.append(f"Errors ({len(turn.errors)}):")
+        for error in turn.errors:
+            operation = f" operation={error.operation}" if error.operation else ""
+            tool_name = f" tool={error.tool_name}" if error.tool_name else ""
+            lines.append(
+                f"  - [{error.category}] {error.name}{operation}{tool_name}: {error.message}"
+            )
+    return "\n".join(lines)
+
+
 class DornkirkTuiApp(App[None]):
     """Keyboard-first Textual app for opening/creating and browsing tournaments."""
 
@@ -111,7 +225,7 @@ class DornkirkTuiApp(App[None]):
     #context-bar { height: auto; padding: 0 1; background: $boost; }
     #shell-pane { height: 1fr; }
     #shell-body { height: 1fr; }
-    #sidebar { width: 32; height: 1fr; padding: 0 1; border-right: solid $primary; }
+    #sidebar { width: 44; height: 1fr; padding: 0 1; border-right: solid $primary; }
     #main-pane { width: 1fr; height: 1fr; padding: 0 1; }
     #data-table { height: 1fr; }
     .section-title { text-style: bold; margin-top: 1; }
@@ -123,7 +237,15 @@ class DornkirkTuiApp(App[None]):
     #standalone-panel, #provenance-line { height: auto; }
     #status-area { height: auto; margin-top: 1; }
     #assistant-pane { height: auto; color: $text-muted; }
+    #assistant-progress { height: auto; color: $warning; }
     #assistant-input { height: 1; }
+    #conversation-scroll, #assistant-artifact-scroll {
+        height: 7;
+        border: solid $primary;
+        padding: 0 1;
+    }
+    #conversation-log, #assistant-artifacts { height: auto; }
+    #artifact-button { width: 100%; margin-top: 1; }
     #open-pane, #create-pane { height: 1fr; padding: 1 2; }
     #open-form, #create-form { height: auto; }
     .button-row { height: auto; margin-top: 1; }
@@ -1204,6 +1326,13 @@ class ShellPane(Vertical):
         super().__init__(id="shell-pane")
         self._view = "roster"
         self._status = "Ready."
+        self._conversation_busy = False
+
+    @property
+    def conversation_busy(self) -> bool:
+        """Whether a conversation worker is currently running."""
+
+        return self._conversation_busy
 
     def compose(self) -> ComposeResult:
         yield Static(id="context-bar", markup=False)
@@ -1213,13 +1342,23 @@ class ShellPane(Vertical):
                 yield Static(id="division-list", markup=False)
                 yield Static("Rounds  (p / n)", classes="section-title", markup=False)
                 yield Static(id="round-info", markup=False)
-                yield Static("Conversation", classes="section-title", markup=False)
+                yield Button("Open artifacts (b)", id="artifact-button")
+                yield Static(
+                    "Conversation  (c focus, Enter send)",
+                    classes="section-title",
+                    markup=False,
+                )
                 yield Static(id="assistant-pane", markup=False)
+                with VerticalScroll(id="conversation-scroll"):
+                    yield Static(id="conversation-log", markup=False)
                 yield Input(
                     disabled=True,
-                    placeholder="Assistant unavailable (conversation arrives in E8.3)",
+                    placeholder="Assistant unavailable",
                     id="assistant-input",
                 )
+                yield Static(id="assistant-progress", markup=False)
+                with VerticalScroll(id="assistant-artifact-scroll"):
+                    yield Static(id="assistant-artifacts", markup=False)
                 yield Static(id="status-area", markup=False)
             with Vertical(id="main-pane"):
                 yield Static(id="view-title", markup=False)
@@ -1228,6 +1367,158 @@ class ShellPane(Vertical):
                 yield Static(id="view-empty", markup=False)
                 yield Static(id="standalone-panel", markup=False)
                 yield Static(id="provenance-line", markup=False)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id != "artifact-button":
+            return
+        event.stop()
+        self.open_artifact()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id != "assistant-input":
+            return
+        event.stop()
+        self.submit_conversation(event.value)
+
+    def focus_conversation(self) -> None:
+        session = _tui_app(self).session
+        if self._conversation_busy:
+            self._set_status("Assistant is busy; wait for the current turn to finish.")
+            return
+        if not session.conversation_available:
+            self._set_status(f"Assistant unavailable: {session.assistant_status}")
+            return
+        input_widget = self.query_one("#assistant-input", Input)
+        if input_widget.disabled:
+            self._set_status(f"Assistant unavailable: {session.assistant_status}")
+            return
+        input_widget.focus()
+
+    def focus_primary(self) -> None:
+        table = self.query_one("#data-table", DataTable)
+        if table.display:
+            table.focus()
+        else:
+            self.query_one("#assistant-input", Input).focus()
+
+    def submit_conversation(self, text: str) -> None:
+        if self._conversation_busy:
+            self._set_status("Assistant is busy; wait for the current turn to finish.")
+            return
+        session = _tui_app(self).session
+        message = text.strip()
+        input_widget = self.query_one("#assistant-input", Input)
+        if not message:
+            self._set_status("Type a message for the assistant first.")
+            return
+        if not session.conversation_available:
+            input_widget.value = ""
+            self._set_status(f"Assistant unavailable: {session.assistant_status}")
+            self._render_conversation()
+            return
+        input_widget.value = ""
+        self._conversation_busy = True
+        self._status = "Assistant request running (busy)..."
+        self._render_conversation()
+        self.query_one("#status-area", Static).update(f"Status: {self._status}")
+        self.run_worker(
+            self._run_conversation_turn(message),
+            name="assistant-turn",
+            group="assistant",
+            exclusive=True,
+            exit_on_error=False,
+        )
+
+    async def _run_conversation_turn(self, message: str) -> None:
+        session = _tui_app(self).session
+        failure: str | None = None
+        turn: ConversationTurn | None = None
+        try:
+            turn = await asyncio.to_thread(session.send_conversation_message, message)
+        except Exception as exc:
+            failure = f"Assistant request failed: {type(exc).__name__}: {exc}"
+        self._conversation_busy = False
+        if not self.is_mounted:
+            return
+        if failure is not None:
+            self._status = failure
+            session.status_note = failure
+        elif turn is not None:
+            suffix = (
+                f" {turn.pending_count} pending item(s): open Pending Review (v) to "
+                "confirm or reject without another model call."
+                if turn.pending_count
+                else ""
+            )
+            if turn.errors and not turn.ok:
+                first = turn.errors[0]
+                self._status = (
+                    f"Assistant error [{first.category}] {first.name}: {first.message}; "
+                    f"{len(turn.query_artifacts)} structured artifact(s) retained.{suffix}"
+                )
+            else:
+                self._status = (
+                    f"Assistant turn complete: {turn.tool_call_count} tool call(s), "
+                    f"{len(turn.query_artifacts)} query artifact(s).{suffix}"
+                )
+            session.status_note = self._status
+        self._render_conversation()
+        self.refresh_from_session(status=self._status)
+
+    def open_artifact(self) -> None:
+        app = _tui_app(self)
+        result = app.session.open_artifact()
+        self._set_status(result.message)
+        if app.session.is_open:
+            self._render_context()
+
+    def _render_context(self) -> None:
+        session = _tui_app(self).session
+        header = session.header()
+        context_lines = [
+            f"{header.tournament_name} | status: {header.status} | "
+            f"version: {header.state_version} | ruleset: {header.ruleset} | "
+            f"planned rounds: {header.planned_rounds}",
+            f"File: {header.path} | Division: {header.division_name} "
+            f"({header.division_position}) | {header.round_label}",
+        ]
+        artifact_status = (
+            header.artifact_hint
+            if header.artifact_hint is not None
+            else "not configured (launch with --artifacts PATH)"
+        )
+        context_lines.append(f"Artifacts: {artifact_status} (press b to open externally)")
+        self.query_one("#context-bar", Static).update("\n".join(context_lines))
+
+    def _render_conversation(self) -> None:
+        session = _tui_app(self).session
+        header = session.header()
+        pane_text = f"Assistant: {header.assistant_status}"
+        if self._conversation_busy:
+            pane_text += "\nBusy: waiting for provider/tool turn..."
+        self.query_one("#assistant-pane", Static).update(pane_text)
+        input_widget = self.query_one("#assistant-input", Input)
+        if self._conversation_busy:
+            input_widget.disabled = True
+            input_widget.placeholder = "Assistant is thinking (busy)..."
+        elif header.assistant_available:
+            input_widget.disabled = False
+            input_widget.placeholder = "Ask the assistant (Enter sends; memory-only)"
+        else:
+            input_widget.disabled = True
+            input_widget.placeholder = "Assistant unavailable (structured views still work)"
+        progress = (
+            "Assistant: busy — running provider/tool turn off the UI loop..."
+            if self._conversation_busy
+            else ""
+        )
+        self.query_one("#assistant-progress", Static).update(progress)
+        self.query_one("#conversation-log", Static).update(
+            _format_conversation_log(session.conversation_turns)
+        )
+        self.query_one("#assistant-artifacts", Static).update(
+            _format_conversation_structured(session.conversation_turns)
+        )
 
     def activate(self) -> None:
         session = _tui_app(self).session
@@ -1244,19 +1535,8 @@ class ShellPane(Vertical):
         session = _tui_app(self).session
         if status is not None:
             self._status = status
+        self._render_context()
         header = session.header()
-        context_lines = [
-            f"{header.tournament_name} | status: {header.status} | "
-            f"version: {header.state_version} | ruleset: {header.ruleset} | "
-            f"planned rounds: {header.planned_rounds}",
-            f"File: {header.path} | Division: {header.division_name} "
-            f"({header.division_position}) | {header.round_label}",
-        ]
-        if header.artifact_hint is not None:
-            context_lines.append(
-                f"Artifacts hint: {header.artifact_hint} (browser/opening arrives in E8.3)"
-            )
-        self.query_one("#context-bar", Static).update("\n".join(context_lines))
 
         division_lines: list[str] = []
         choices = session.division_choices()
@@ -1287,7 +1567,7 @@ class ShellPane(Vertical):
                 )
         self.query_one("#round-info", Static).update("\n".join(round_lines))
 
-        self.query_one("#assistant-pane", Static).update(f"Assistant: {header.assistant_status}")
+        self._render_conversation()
         self.query_one("#status-area", Static).update(f"Status: {self._status}")
 
         if self._view == "roster":
@@ -1551,6 +1831,8 @@ class DornkirkRootScreen(Screen[None]):
         Binding("e", "score_entry", "Scores"),
         Binding("s", "score_entry", "Scores", show=False),
         Binding("v", "pending_reviews", "Pending"),
+        Binding("c", "focus_conversation", "Chat"),
+        Binding("b", "open_artifact", "Artifacts"),
         Binding("[", "previous_division", "Prev division"),
         Binding("]", "next_division", "Next division"),
         Binding("p", "previous_round", "Prev round"),
@@ -1563,7 +1845,7 @@ class DornkirkRootScreen(Screen[None]):
         Binding("ctrl+n", "new_tournament", "Create new", show=False),
         Binding("ctrl+s", "submit_create", "Create", show=False),
         Binding("escape", "back", "Back", show=False),
-        Binding("ctrl+q", "quit_app", "Quit", show=False),
+        Binding("ctrl+q", "force_quit", "Quit", show=False),
     ]
 
     def __init__(
@@ -1622,32 +1904,47 @@ class DornkirkRootScreen(Screen[None]):
         self.query_one(CreatePane).set_initial_path(initial_path)
         self._apply_mode("create")
 
+    def _typing_in_text_field(self) -> bool:
+        focused = self.focused
+        return isinstance(focused, (Input, TextArea))
+
+    def _shortcut_allowed(self) -> bool:
+        return self._mode == "shell" and not self._typing_in_text_field()
+
     def action_show_view(self, view: str) -> None:
-        if self._mode == "shell":
+        if self._shortcut_allowed():
             self.query_one(ShellPane).show_view(view)
 
     def action_next_division(self) -> None:
-        if self._mode == "shell":
+        if self._shortcut_allowed():
             self.query_one(ShellPane).next_division()
 
     def action_previous_division(self) -> None:
-        if self._mode == "shell":
+        if self._shortcut_allowed():
             self.query_one(ShellPane).previous_division()
 
     def action_next_round(self) -> None:
-        if self._mode == "shell":
+        if self._shortcut_allowed():
             self.query_one(ShellPane).next_round()
 
     def action_previous_round(self) -> None:
-        if self._mode == "shell":
+        if self._shortcut_allowed():
             self.query_one(ShellPane).previous_round()
 
     def action_refresh(self) -> None:
-        if self._mode == "shell":
+        if self._shortcut_allowed():
             self.query_one(ShellPane).refresh_data()
 
+    def action_focus_conversation(self) -> None:
+        if self._shortcut_allowed():
+            self.query_one(ShellPane).focus_conversation()
+
+    def action_open_artifact(self) -> None:
+        if self._shortcut_allowed():
+            self.query_one(ShellPane).open_artifact()
+
     def action_score_entry(self) -> None:
-        if self._mode != "shell":
+        if not self._shortcut_allowed():
             return
         app = self._tui_app()
         shell = self.query_one(ShellPane)
@@ -1668,7 +1965,7 @@ class DornkirkRootScreen(Screen[None]):
         app.push_screen(ScoreEntryScreen(initial_board=initial_board), callback=_closed)
 
     def action_pending_reviews(self) -> None:
-        if self._mode != "shell":
+        if not self._shortcut_allowed():
             return
         app = self._tui_app()
         shell = self.query_one(ShellPane)
@@ -1680,12 +1977,17 @@ class DornkirkRootScreen(Screen[None]):
         app.push_screen(PendingReviewScreen(), callback=_closed)
 
     def action_help(self) -> None:
-        if self._mode == "shell":
+        if self._shortcut_allowed():
             self._tui_app().push_screen(HelpScreen())
 
     def action_open_other(self) -> None:
-        if self._mode == "shell":
+        if self._shortcut_allowed():
             session = self._tui_app().session
+            if self.query_one(ShellPane).conversation_busy:
+                self.query_one(ShellPane).show_status(
+                    "Assistant is busy; wait for the current turn to finish before closing."
+                )
+                return
             initial_path = str(session.path or "")
             self._tui_app().show_open(
                 initial_path=initial_path,
@@ -1703,8 +2005,14 @@ class DornkirkRootScreen(Screen[None]):
     def action_back(self) -> None:
         if self._mode == "create":
             self.query_one(CreatePane).go_back()
+        elif self._mode == "shell" and self._typing_in_text_field():
+            self.query_one(ShellPane).focus_primary()
 
     def action_quit_app(self) -> None:
+        if not self._typing_in_text_field():
+            self.app.exit()
+
+    def action_force_quit(self) -> None:
         self.app.exit()
 
 
@@ -1713,10 +2021,24 @@ def run_tui(
     path: str | Path | None = None,
     create_new: bool = False,
     artifact_hint: str | Path | None = None,
+    assistant: AssistantStatus | None = None,
 ) -> int:
-    """Launch the Textual app and always close the session/repository."""
+    """Launch the Textual app and always close the session/repository.
 
-    session = TournamentSession(assistant=DisconnectedAssistant())
+    The default CLI gateway loads BYOK environment configuration through the
+    E7.4 loader and stays explicitly disconnected with a clear status when the
+    configuration is missing or invalid. Callers/tests may inject a provider-
+    independent gateway/status object instead.
+    """
+
+    gateway: AssistantStatus
+    if assistant is not None:
+        gateway = assistant
+    else:
+        from dornkirk.tui.assistant import build_default_assistant_gateway
+
+        gateway = build_default_assistant_gateway()
+    session = TournamentSession(assistant=gateway)
     app = DornkirkTuiApp(
         session=session,
         startup_path=path,
