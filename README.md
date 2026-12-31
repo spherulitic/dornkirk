@@ -174,6 +174,8 @@ planned rounds, round status, and artifact hint.
 | `e` or `s` | Open score entry for the selected round |
 | `v` | Open pending proposal/group review |
 | `c` | Focus the conversation input (when the assistant is connected) |
+| `Esc` | Leave chat mode for HUD/command keys |
+| `m` | Open the command menu for non-chat actions |
 | `d` | Open the hidden assistant debug view (tool calls / structured results) |
 | `b` | Open the configured artifact externally in the system browser/handler |
 | `r` | Refresh from the current tournament snapshot |
@@ -181,8 +183,10 @@ planned rounds, round status, and artifact hint.
 | `o` | Close this tournament and return to open/create |
 | `q` | Quit (closes the database cleanly) |
 
-Single-key shortcuts are ignored while you are typing in an input field. `Escape` returns
-from the conversation input to the structured view; `Ctrl+Q` always quits.
+The TUI starts in **chat mode** when the assistant is connected: the message input has
+focus by default. `Escape` leaves chat for the HUD/command keys above, `c` returns to
+chat, and `m` opens a command menu. Single-key shortcuts are ignored while typing in an
+input field; `Ctrl+Q` always quits.
 
 ### Browsing
 
@@ -232,21 +236,32 @@ pending view.
 ### Assistant conversation pane
 
 The assistant occupies a full-width dock at the bottom of the screen, separate from the
-structured tournament browser above it. The chat transcript is full width, your messages
-are shown in blue, and the single-line message input spans the full width at the very
-bottom. Tool-call and structured-result details are hidden by default in the **Assistant
+structured tournament browser/HUD above it. The chat transcript is full width, your
+messages are shown in blue, and the single-line message input spans the full width at the
+very bottom. The TUI defaults to chat mode; the transcript auto-scrolls to the newest
+message. Tool-call and structured-result details are hidden by default in the **Assistant
 debug** view (press `d` or use the Debug button; `Esc` closes it). If your terminal is
 small, maximize it or reduce the font size to give the transcript more room.
 
-To use it, configure a BYOK OpenAI-compatible provider (see below), press `c`, type a
-request, and press `Enter`. While it runs you can keep using the UI; progress is shown in
-the dock.
+To use it, configure a BYOK OpenAI-compatible provider (see below), type a request, and
+press `Enter` (the input is focused by default; `Esc` then `c` returns to chat after using
+HUD/command keys). While it runs you can keep using the UI; progress is shown in the
+dock.
 
 - Assistant prose appears in the chat; the hidden debug view (`d`) contains full tool
   call and structured-result details such as official engine query output,
   standings/pairings numbers, clarifications, conflicts, and errors.
+- When the assistant changes data (starts the tournament, adds a player, pairs rounds,
+  or records results), the HUD updates to show the affected view/division/round. Asking
+  “show me pairings for round 5” or “show standings” switches the HUD without changing
+  tournament data. Chat focus is preserved.
+- Starting the tournament executes immediately with assistant attribution. Asking to pair
+  rounds automatically creates the missing draft rounds in the same pending group;
+  pairing only the rounds requested (for example 7 of 8 round-robin rounds) leaves the
+  remaining planned rounds unpaired.
 - Pending proposal/group notifications appear with a link to `v`; confirm or reject them
-  there. The assistant can never confirm/execute its own general proposals.
+  there. The assistant can never confirm/execute its own general proposals; start and
+  WESPA setup workflows are the immediate exceptions.
 - During setup, asking the assistant to add a player or verify an existing player checks
   WESPA and executes immediately, without Pending Review. A unique exact or unique
   partial name match imports canonical verified data; if 2–5 match, the assistant lists

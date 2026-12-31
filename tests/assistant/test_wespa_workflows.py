@@ -77,9 +77,11 @@ def test_catalog_uses_wespa_workflows_and_hides_untrusted_roster_proposals() -> 
     assert {"add_player_with_wespa", "verify_player_with_wespa"} <= names
     assert "propose_add_player" not in names
     assert "propose_apply_wespa_player_record" not in names
+    assert "propose_start_tournament" not in names
     assert {tool.name for tool in catalog.list_tools(ToolKind.WORKFLOW)} == {
         "add_player_with_wespa",
         "verify_player_with_wespa",
+        "start_tournament",
     }
 
 
@@ -270,7 +272,7 @@ def test_start_proposal_is_not_created_while_a_player_is_unverified() -> None:
     )
     assert added.ok, added.error
 
-    start = runtime.execute("propose_start_tournament", {})
+    start = runtime.execute("start_tournament", {})
     assert not start.ok
     assert start.error is not None
     assert "unverified" in str(start.error).lower()

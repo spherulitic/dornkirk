@@ -3,9 +3,10 @@
 Every registered E6 query becomes one read-only ``query_<operation>`` tool and
 most registered mutations become one ``propose_<operation>`` tool that creates a
 pending proposal only. The roster mutations ``add_player`` and
-``apply_wespa_player_record`` are hidden from the model and replaced by two
-immediate WESPA-first setup workflows. There is deliberately no general confirm/
-execute, raw SQL, filesystem, shell, or arbitrary network tool. Tool names,
+``apply_wespa_player_record`` are hidden and replaced by immediate WESPA-first setup
+workflows; ``start_tournament`` is hidden and replaced by an immediate non-destructive
+start workflow. There is deliberately no general confirm/execute, raw SQL, filesystem,
+shell, or arbitrary network tool. Tool names,
 ordering, descriptions, and input schemas are deterministic functions of the
 registry and shared schemas.
 """
@@ -18,6 +19,7 @@ from dornkirk.application.registry import (
     OperationEntry,
     OperationKind,
     OperationRegistry,
+    StartTournamentInput,
 )
 from dornkirk.application.schemas import input_schema, schema_for_type
 from dornkirk.assistant.errors import UnknownToolError
@@ -28,9 +30,13 @@ RESOLVE_DIVISION_TOOL = "resolve_division"
 RESOLVE_PLAYER_TOOL = "resolve_player"
 LIST_DIVISION_CANDIDATES_TOOL = "list_division_candidates"
 LIST_PLAYER_CANDIDATES_TOOL = "list_player_candidates"
+FOCUS_HUD_TOOL = "focus_hud"
 ADD_PLAYER_WITH_WESPA_TOOL = "add_player_with_wespa"
 VERIFY_PLAYER_WITH_WESPA_TOOL = "verify_player_with_wespa"
-HIDDEN_PROPOSAL_OPERATIONS = frozenset({"add_player", "apply_wespa_player_record"})
+START_TOURNAMENT_TOOL = "start_tournament"
+HIDDEN_PROPOSAL_OPERATIONS = frozenset(
+    {"add_player", "apply_wespa_player_record", "start_tournament"}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +86,16 @@ class VerifyPlayerWithWespaInput:
 
     player_id: PlayerId
     wespa_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class FocusHudToolInput:
+    """Arguments for a non-mutating request to show tournament data in the HUD."""
+
+    view: str
+    division_id: DivisionId | None = None
+    round_number: int | None = None
+    board_number: int | None = None
 
 
 def query_tool_name(operation: str) -> str:
@@ -171,6 +187,19 @@ def _reference_tools() -> tuple[ToolDefinition, ...]:
             input_schema=schema_for_type(ListPlayerCandidatesInput),
             kind=ToolKind.REFERENCE,
         ),
+        ToolDefinition(
+            name=FOCUS_HUD_TOOL,
+            description=(
+                "Non-mutating display request for the TUI HUD. Use when the operator asks "
+                "to show a view such as pairings for a specific round, results, roster, or "
+                "standings. Resolve what to show with engine query tools first. view must "
+                "be one of roster, pairings, results, standings; optional division_id, "
+                "round_number, and board_number select the item. This changes no tournament "
+                "state or audit history."
+            ),
+            input_schema=schema_for_type(FocusHudToolInput),
+            kind=ToolKind.REFERENCE,
+        ),
     )
 
 
@@ -206,6 +235,17 @@ def _workflow_tools() -> tuple[ToolDefinition, ...]:
                 "verification executes immediately."
             ),
             input_schema=schema_for_type(VerifyPlayerWithWespaInput),
+            kind=ToolKind.WORKFLOW,
+        ),
+        ToolDefinition(
+            name=START_TOURNAMENT_TOOL,
+            description=(
+                "Start a ready setup-stage tournament. This is a non-destructive lifecycle "
+                "step and executes immediately without Pending Review when all players are "
+                "WESPA-verified or confirmed new. On success the tournament is in progress "
+                "and rounds can be created and paired."
+            ),
+            input_schema=schema_for_type(StartTournamentInput),
             kind=ToolKind.WORKFLOW,
         ),
     )

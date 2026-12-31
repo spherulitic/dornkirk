@@ -1,10 +1,11 @@
 """Tool execution runtime over ProposalClient with bounded model results.
 
-The runtime exposes query, reference, and pending-proposal creation tools plus
-two explicit WESPA-first setup workflows (add/verify player). General proposal
-paths never call confirmation/execution methods on :class:`ProposalClient`; the
-workflows execute setup mutations directly through the application registration
-boundary with an injected read-only WESPA directory. No raw SQL or shell/
+The runtime exposes query, reference/display, and pending-proposal creation tools
+plus immediate workflows (WESPA-first add/verify player and non-destructive start)
+and the non-mutating focus_hud display hint. General proposal paths never call
+confirmation/execution methods on :class:`ProposalClient`; setup workflows execute
+through the application registration boundary with an injected read-only WESPA
+directory, and start calls the bound service directly. No raw SQL or shell/
 filesystem access is offered. Every execution result keeps the raw structured
 engine result and the unbounded JSON payload for callers/TUI alongside a bounded
 model payload with explicit truncation metadata and a retrievable full-result
@@ -48,7 +49,7 @@ from dornkirk.application.registration import (
     resolve_wespa_players,
     verify_registered_player,
 )
-from dornkirk.application.registry import GetTournamentInput
+from dornkirk.application.registry import GetTournamentInput, StartTournamentInput
 from dornkirk.application.schemas import JsonObject, JsonValue
 from dornkirk.application.service import TournamentService
 from dornkirk.assistant.bounding import BoundedJson, BoundsConfig, bound_json
@@ -72,12 +73,15 @@ from dornkirk.assistant.serialization import (
 )
 from dornkirk.assistant.tools import (
     ADD_PLAYER_WITH_WESPA_TOOL,
+    FOCUS_HUD_TOOL,
     LIST_DIVISION_CANDIDATES_TOOL,
     LIST_PLAYER_CANDIDATES_TOOL,
     RESOLVE_DIVISION_TOOL,
     RESOLVE_PLAYER_TOOL,
+    START_TOURNAMENT_TOOL,
     VERIFY_PLAYER_WITH_WESPA_TOOL,
     AddPlayerWithWespaInput,
+    FocusHudToolInput,
     ListDivisionCandidatesInput,
     ListPlayerCandidatesInput,
     ResolveDivisionToolInput,
@@ -382,6 +386,25 @@ class ToolRuntime:
                 verification,
                 _verification_outcome_json(verification),
             )
+        if tool.name == START_TOURNAMENT_TOOL:
+            decoded = decode_operation_input(
+                "start_tournament",
+                arguments if arguments is not None else "{}",
+            )
+            if not isinstance(decoded, StartTournamentInput):
+                raise TypeError("workflow decoder returned an unexpected input")
+            if self._service is None:
+                raise InvalidOperationInputError(
+                    tool.name,
+                    "starting a tournament requires a bound tournament service",
+                )
+            tournament = self._service.start_tournament(context=self._context)
+            payload: JsonObject = {
+                "tournament_id": str(tournament.id),
+                "state_version": tournament.state_version,
+                "status": tournament.status.value,
+            }
+            return self._finish_success(tool.name, tournament, payload)
         raise InvalidOperationInputError(tool.name, f"unknown workflow tool {tool.name!r}")
 
     # ------------------------------------------------------------------
@@ -399,6 +422,43 @@ class ToolRuntime:
         arguments: str | Mapping[str, object] | None,
     ) -> ToolExecutionResult:
         raw = parse_json_arguments(tool.name, arguments if arguments is not None else "{}")
+        if tool.name == FOCUS_HUD_TOOL:
+            focus = cast(
+                FocusHudToolInput,
+                decode_value(FocusHudToolInput, raw, operation=tool.name),
+            )
+            if focus.view not in {"roster", "pairings", "results", "standings"}:
+                raise InvalidOperationInputError(
+                    tool.name,
+                    f"view must be roster, pairings, results, or standings; got {focus.view!r}",
+                    field="view",
+                )
+            if focus.round_number is not None and (
+                isinstance(focus.round_number, bool) or focus.round_number < 1
+            ):
+                raise InvalidOperationInputError(
+                    tool.name,
+                    "round_number must be a positive integer",
+                    field="round_number",
+                )
+            if focus.board_number is not None and (
+                isinstance(focus.board_number, bool) or focus.board_number < 1
+            ):
+                raise InvalidOperationInputError(
+                    tool.name,
+                    "board_number must be a positive integer",
+                    field="board_number",
+                )
+            focus_payload: JsonObject = {
+                "status": "ok",
+                "target": {
+                    "view": focus.view,
+                    "division_id": (None if focus.division_id is None else str(focus.division_id)),
+                    "round_number": focus.round_number,
+                    "board_number": focus.board_number,
+                },
+            }
+            return self._finish_success(tool.name, focus_payload, focus_payload)
         if tool.name == RESOLVE_DIVISION_TOOL:
             division_input = cast(
                 ResolveDivisionToolInput,

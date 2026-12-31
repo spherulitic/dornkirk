@@ -110,6 +110,77 @@ class AssistantScope:
 
 
 @dataclass(frozen=True, slots=True)
+class HudFocus:
+    """Deterministic request to show specific tournament data in the HUD."""
+
+    view: str
+    division_id: str | None = None
+    round_number: int | None = None
+    board_number: int | None = None
+
+
+def hud_focus_for_operation(operation: str, arguments: object) -> HudFocus | None:
+    """Map one engine operation/input to the HUD view showing its changed data."""
+
+    def value(name: str) -> object:
+        if isinstance(arguments, Mapping):
+            return arguments.get(name)
+        return getattr(arguments, name, None)
+
+    raw_division_id = value("division_id")
+    division_id = None if raw_division_id is None else str(raw_division_id)
+    raw_round = value("round_number")
+    round_number = (
+        raw_round if isinstance(raw_round, int) and not isinstance(raw_round, bool) else None
+    )
+    raw_board = value("board_number")
+    board_number = (
+        raw_board if isinstance(raw_board, int) and not isinstance(raw_board, bool) else None
+    )
+    roster_operations = {
+        "add_player",
+        "add_wespa_player",
+        "apply_wespa_player_record",
+        "update_player",
+        "mark_player_new_unrated",
+        "withdraw_player",
+        "reinstate_player",
+        "add_player_with_wespa",
+        "verify_player_with_wespa",
+    }
+    pairing_operations = {
+        "create_round",
+        "set_draft_round",
+        "pair_round",
+        "add_draft_board",
+        "remove_draft_board",
+        "start_round",
+        "repair_round",
+        "record_game_result",
+        "correct_game_result",
+        "record_no_show",
+        "record_make_up_game",
+        "convert_game_to_bye_forfeit",
+        "correct_bye_forfeit_spread",
+        "correct_standalone_outcome_spread",
+        "get_round",
+        "get_division_rounds",
+    }
+    if operation in roster_operations:
+        return HudFocus(view="roster", division_id=division_id)
+    if operation in pairing_operations:
+        return HudFocus(
+            view="pairings",
+            division_id=division_id,
+            round_number=round_number,
+            board_number=board_number,
+        )
+    if operation == "get_division_standings":
+        return HudFocus(view="standings", division_id=division_id)
+    return None
+
+
+@dataclass(frozen=True, slots=True)
 class ConversationQueryArtifact:
     """One grounded engine query result retained independently of model prose."""
 
@@ -175,6 +246,7 @@ class ConversationTurn:
     errors: tuple[ConversationTurnError, ...]
     conflicts: tuple[str, ...]
     ok: bool
+    hud_focus: HudFocus | None = None
 
     @property
     def pending_notifications(self) -> tuple[ConversationPendingNotification, ...]:
@@ -734,6 +806,7 @@ class PendingActionOutcome:
     failures: tuple[PendingFailureReview, ...] = ()
     error_type: str | None = None
     error_category: str | None = None
+    hud_focus: HudFocus | None = None
 
 
 class _ApproveProposalHandler:
@@ -1824,6 +1897,27 @@ class TournamentSession:
         self._notify_assistant_scope()
         return True
 
+    def select_division_id(self, division_id: str | DivisionId) -> bool:
+        """Select a division by canonical id, preserving round when available."""
+
+        tournament = self._require_tournament()
+        target = str(division_id)
+        for index, division in enumerate(tournament.divisions):
+            if str(division.id) == target:
+                return self.select_division_index(index)
+        return False
+
+    def apply_hud_focus(self, focus: HudFocus) -> bool:
+        """Apply a HUD focus target to selection state without changing data."""
+
+        if focus.view not in VIEW_NAMES:
+            return False
+        if focus.division_id is not None:
+            self.select_division_id(focus.division_id)
+        if focus.round_number is not None:
+            self.select_round(focus.round_number)
+        return True
+
     def next_division(self) -> bool:
         """Move to the next division; returns False at the boundary."""
 
@@ -2709,6 +2803,12 @@ class TournamentSession:
             )
         actor = execution.audit_entry.actor if execution.audit_entry is not None else None
         source = execution.audit_entry.source if execution.audit_entry is not None else None
+        hud_focus: HudFocus | None = None
+        try:
+            proposal = client.get_proposal(proposal_id)
+            hud_focus = hud_focus_for_operation(proposal.operation, proposal.arguments)
+        except ApplicationError:
+            hud_focus = None
         if execution.already_executed:
             status = PendingActionStatus.ALREADY_EXECUTED
             message = (
@@ -2738,6 +2838,7 @@ class TournamentSession:
             state_version=execution.state_version,
             previous_version=previous_version,
             execution=execution,
+            hud_focus=hud_focus,
         )
 
     def confirm_pending_group(self, group_id: str) -> PendingActionOutcome:
@@ -2747,6 +2848,15 @@ class TournamentSession:
         if group_id in self._dismissed_group_ids:
             raise SessionError(f"Proposal group {group_id!r} was already rejected/dismissed.")
         previous_version = self._require_tournament().state_version
+        hud_focus: HudFocus | None = None
+        try:
+            pending_group = client.get_group(group_id)
+            for item in pending_group.items:
+                candidate_focus = hud_focus_for_operation(item.operation, item.arguments)
+                if candidate_focus is not None:
+                    hud_focus = candidate_focus
+        except ApplicationError:
+            hud_focus = None
         try:
             result = client.execute_group(group_id, handler=_ApproveGroupHandler())
         except StaleProposalError as error:
@@ -2853,6 +2963,7 @@ class TournamentSession:
                 if ok
                 else ("partial" if status is PendingActionStatus.PARTIAL else status.value)
             ),
+            hud_focus=hud_focus if ok else None,
         )
 
     def reject_pending_proposal(self, proposal_id: str) -> PendingActionOutcome:
@@ -2964,6 +3075,7 @@ __all__ = [
     "ConversationTurnError",
     "DisconnectedAssistant",
     "DivisionView",
+    "HudFocus",
     "PairingView",
     "PendingActionItemResult",
     "PendingActionOutcome",
@@ -2990,5 +3102,6 @@ __all__ = [
     "StandingRowView",
     "StandingsView",
     "TournamentSession",
+    "hud_focus_for_operation",
     "parse_player_lines",
 ]

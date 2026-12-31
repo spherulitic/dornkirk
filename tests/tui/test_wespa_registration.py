@@ -293,3 +293,92 @@ def test_tui_create_candidate_chooser_can_leave_player_unverified(tmp_path: Path
             assert player.details.wespa_validation.status is WespaValidationStatus.UNVERIFIED
 
     asyncio.run(scenario())
+
+
+def test_tui_assistant_add_player_updates_hud_to_roster(tmp_path: Path) -> None:
+    from textual.widgets import DataTable
+
+    from dornkirk.application import TournamentService
+    from dornkirk.assistant import (
+        AssistantTurn,
+        FinishReason,
+        ScriptedProvider,
+        ToolCall,
+    )
+    from dornkirk.domain import RulesetRef
+    from dornkirk.tui.app import DornkirkTuiApp
+    from dornkirk.tui.assistant import AssistantSessionGateway
+    from tests.tui.helpers import table_rows
+
+    path = tmp_path / "hud-add.db"
+    with SqliteTournamentRepository.create_file(path) as repository:
+        service = TournamentService(repository)
+        service.create_tournament(
+            name="HUD Add",
+            ruleset=RulesetRef("wespa", "0.1"),
+            planned_rounds=1,
+            context=HUMAN,
+        )
+        tournament = service.add_division("Open", context=HUMAN)
+        division_id = tournament.divisions[0].id
+
+    directory = FakePlayerDirectory((_record("3039", "Alice Example", 1777),))
+    provider = ScriptedProvider(
+        [
+            AssistantTurn(
+                text=None,
+                tool_calls=(
+                    ToolCall(
+                        "add-alice",
+                        "add_player_with_wespa",
+                        f'{{"division_id":"{division_id}","name":"Alice Example"}}',
+                    ),
+                ),
+                finish_reason=FinishReason.TOOL_CALLS,
+            ),
+            AssistantTurn(
+                text="Alice was added and verified.",
+                tool_calls=(),
+                finish_reason=FinishReason.STOP,
+            ),
+        ]
+    )
+    gateway = AssistantSessionGateway(
+        provider=provider,
+        wespa_directory=directory,
+        clock=_FixedClock(),
+    )
+    session = TournamentSession(
+        assistant=gateway,
+        wespa_directory=directory,
+        clock=_FixedClock(),
+    )
+
+    async def scenario() -> None:
+        app = DornkirkTuiApp(session=session, startup_path=path)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            root = next(
+                screen
+                for screen in reversed(app.screen_stack)
+                if isinstance(screen, DornkirkRootScreen)
+            )
+            # Start on a different HUD view so the assistant action must switch it.
+            await pilot.press("escape")
+            await pilot.press("2")
+            await pilot.pause()
+            assert static_text(root.query_one("#view-title", Static)) == "Pairings"
+            await pilot.press("c")
+            input_widget = root.query_one("#assistant-input", Input)
+            assert app.focused is input_widget
+            input_widget.value = "Add Alice Example to Open."
+            await pilot.press("enter")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert static_text(root.query_one("#view-title", Static)) == "Roster"
+            rows = table_rows(root.query_one("#data-table", DataTable))
+            assert any("Alice Example" in row[1] for row in rows)
+            assert app.focused is input_widget
+
+    asyncio.run(scenario())
+    session.close()

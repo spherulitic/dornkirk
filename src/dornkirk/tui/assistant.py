@@ -36,6 +36,7 @@ from dornkirk.assistant import (
     Provider,
     ProviderError,
     SessionBounds,
+    ToolKind,
     load_openai_compatible_config,
 )
 from dornkirk.assistant.openai_compatible import OpenAICompatibleProvider
@@ -47,6 +48,8 @@ from dornkirk.tui.session import (
     ConversationQueryArtifact,
     ConversationTurn,
     ConversationTurnError,
+    HudFocus,
+    hud_focus_for_operation,
 )
 
 type SessionFactory = Callable[
@@ -87,6 +90,58 @@ def _error_turn(
         conflicts=(),
         ok=False,
     )
+
+
+def _hud_focus_from_result(result: AssistantTurnResult) -> HudFocus | None:
+    focus: HudFocus | None = None
+    for execution in result.tool_executions:
+        if not execution.ok:
+            continue
+        if execution.tool_name == "focus_hud":
+            arguments = execution.arguments or {}
+            raw_view = arguments.get("view")
+            if not isinstance(raw_view, str) or raw_view not in {
+                "roster",
+                "pairings",
+                "results",
+                "standings",
+            }:
+                continue
+            raw_division = arguments.get("division_id")
+            raw_round = arguments.get("round_number")
+            raw_board = arguments.get("board_number")
+            focus = HudFocus(
+                view=raw_view,
+                division_id=(
+                    None
+                    if raw_division is None or isinstance(raw_division, (dict, list, bool))
+                    else str(raw_division)
+                ),
+                round_number=(
+                    raw_round
+                    if isinstance(raw_round, int) and not isinstance(raw_round, bool)
+                    else None
+                ),
+                board_number=(
+                    raw_board
+                    if isinstance(raw_board, int) and not isinstance(raw_board, bool)
+                    else None
+                ),
+            )
+            continue
+        if execution.kind is ToolKind.QUERY and execution.operation is not None:
+            candidate = hud_focus_for_operation(execution.operation, execution.arguments)
+            if candidate is not None:
+                focus = candidate
+            continue
+        if execution.kind is ToolKind.WORKFLOW and execution.tool_name in {
+            "add_player_with_wespa",
+            "verify_player_with_wespa",
+        }:
+            candidate = hud_focus_for_operation(execution.tool_name, execution.arguments)
+            if candidate is not None:
+                focus = candidate
+    return focus
 
 
 class AssistantSessionGateway:
@@ -388,6 +443,7 @@ class AssistantSessionGateway:
             errors=errors,
             conflicts=conflicts,
             ok=result.ok,
+            hud_focus=_hud_focus_from_result(result),
         )
 
 

@@ -88,7 +88,7 @@ def test_catalog_and_runtime_expose_no_confirm_execute_or_raw_tools() -> None:
     runtime, _, _ = _runtime(service)
     names = runtime.catalog.names()
     assert names == default_tool_catalog().names()
-    assert len(names) == 49
+    assert len(names) == 50
     for name in names:
         lowered = name.lower()
         assert "confirm" not in lowered
@@ -235,11 +235,15 @@ def test_proposal_tools_create_pending_proposals_only_and_never_execute(
     assert _full(runtime, result.result_handle) == result.full_payload
 
     # CONFIRM-policy operations are still only proposed and never confirmed.
-    confirm_result = runtime.execute("propose_start_tournament", "{}")
+    confirm_result = runtime.execute(
+        "propose_remove_player",
+        {"player_id": str(snapshot.divisions[0].players[0].id)},
+    )
     assert confirm_result.ok
     confirm_payload = _content(confirm_result)["result"]
     assert isinstance(confirm_payload, dict)
     assert confirm_payload["status"] == "pending"
+    assert confirm_payload["operation"] == "remove_player"
     assert confirm_payload["confirmation_policy"] == "confirm"
     assert len(client.list_proposals()) == 2
 

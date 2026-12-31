@@ -16,6 +16,7 @@ from dornkirk.application import (
 from dornkirk.application.pairing import PairingOptions as ApplicationPairingOptions
 from dornkirk.application.registry import ConfirmationPolicy
 from dornkirk.assistant import (
+    FOCUS_HUD_TOOL,
     LIST_DIVISION_CANDIDATES_TOOL,
     LIST_PLAYER_CANDIDATES_TOOL,
     RESOLVE_DIVISION_TOOL,
@@ -45,7 +46,7 @@ def test_catalog_generates_query_and_proposal_tool_per_registry_entry() -> None:
     catalog = default_tool_catalog()
     entries_by_name = {entry.name: entry for entry in OPERATION_REGISTRY}
     assert len(entries_by_name) == 45
-    assert len(catalog) == 45 + 4
+    assert len(catalog) == 50
     assert catalog.names() == tuple(sorted(catalog.names()))
     assert catalog == ToolCatalog.from_registry()
     assert catalog == default_tool_catalog()
@@ -89,7 +90,7 @@ def test_catalog_generates_query_and_proposal_tool_per_registry_entry() -> None:
         proposal_tool_name(entry.name)
         for entry in OPERATION_REGISTRY
         if entry.kind is OperationKind.MUTATION
-        and entry.name not in {"add_player", "apply_wespa_player_record"}
+        and entry.name not in {"add_player", "apply_wespa_player_record", "start_tournament"}
     }
     assert catalog.list_tools(ToolKind.REFERENCE)
     assert {tool.name for tool in catalog.list_tools(ToolKind.REFERENCE)} == {
@@ -97,10 +98,11 @@ def test_catalog_generates_query_and_proposal_tool_per_registry_entry() -> None:
         RESOLVE_PLAYER_TOOL,
         LIST_DIVISION_CANDIDATES_TOOL,
         LIST_PLAYER_CANDIDATES_TOOL,
+        FOCUS_HUD_TOOL,
     }
     assert len(catalog.list_tools(ToolKind.QUERY)) == 6
-    assert len(catalog.list_tools(ToolKind.PROPOSAL)) == 37
-    assert len(catalog.list_tools(ToolKind.WORKFLOW)) == 2
+    assert len(catalog.list_tools(ToolKind.PROPOSAL)) == 36
+    assert len(catalog.list_tools(ToolKind.WORKFLOW)) == 3
 
 
 def test_tool_descriptions_schemas_and_order_are_deterministic_and_registry_driven() -> None:

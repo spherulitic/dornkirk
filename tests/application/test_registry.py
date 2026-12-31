@@ -72,7 +72,7 @@ EXPECTED_CLASSIFICATION: dict[str, tuple[OperationKind, ConfirmationPolicy]] = {
     "set_draft_board_players": (OperationKind.MUTATION, ConfirmationPolicy.NONE),
     "set_draft_round": (OperationKind.MUTATION, ConfirmationPolicy.NONE),
     "start_round": (OperationKind.MUTATION, ConfirmationPolicy.CONFIRM),
-    "start_tournament": (OperationKind.MUTATION, ConfirmationPolicy.CONFIRM),
+    "start_tournament": (OperationKind.MUTATION, ConfirmationPolicy.NONE),
     "update_player": (OperationKind.MUTATION, ConfirmationPolicy.NONE),
     "withdraw_player": (OperationKind.MUTATION, ConfirmationPolicy.CONFIRM),
 }
