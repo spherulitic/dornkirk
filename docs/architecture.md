@@ -33,7 +33,7 @@ behavior.
 | `simulation` | Implemented | Deterministic test-only simulation lab: versioned scenarios, seed derivation, dummy/scripted results, runner over E6 proposals, invariant checks, deterministic run JSON/HTML artifacts, and batch mode with reproducible failure summaries. Uses only application operations and the real SQLite adapter through the runner; no model provider. |
 | `cli` | Implemented | Headless stdlib argparse entry point (`python -m dornkirk.cli`) for real `prepare`, isolated simulation `run`/`simulate`, and seed-list/range `batch` commands with clear output safety and exit codes. |
 | `reports` | Planned | Deterministic pairing sheets, standings, and printable or machine-readable artifacts (E9). Simple simulation inspection HTML exists in `simulation`, not final print-quality reporting. |
-| `assistant` | Implemented (E7.3 session) | Provider-independent non-streaming provider/message/tool types, scripted/fake provider, registry-derived query/proposal tools plus deterministic reference tools, schema/type-driven JSON input decoding, bounded deterministic tool results with explicit truncation metadata/full handles, pending-proposal-only tool runtime, and the bounded memory-only `AssistantSession` turn loop with grounded query artifacts, deterministic clarification/candidate handling, same-board conflict withholding, multi-result E7.1 grouping, and structured turn errors. No provider SDK/network/UI/storage imports; hosted BYOK adapter/live evaluation remain E7.4. |
+| `assistant` | Implemented (E7.1-E7.4) | Provider-independent non-streaming provider/message/tool types, scripted/fake provider, registry-derived query/proposal tools plus deterministic reference tools, schema/type-driven JSON input decoding, bounded deterministic tool results with explicit truncation metadata/full handles, pending-proposal-only tool runtime, and the bounded memory-only `AssistantSession` turn loop with grounded query artifacts, deterministic clarification/candidate handling, same-board conflict withholding, multi-result E7.1 grouping, and structured turn errors. E7.4 adds a stdlib-only BYOK OpenAI-compatible/DeepSeek HTTP/JSON adapter with bounded retries/typed errors/credential redaction and a deterministic offline plus opt-in live evaluation harness/metrics. Pure core modules avoid network/UI/storage; only the explicit adapter module imports HTTP/env stdlib code and no provider SDK is required. |
 | `tui` | Planned | The first interactive Textual front end (E8). |
 
 The `pairing` package is self-contained. It uses its own frozen request/result types and
@@ -48,7 +48,7 @@ re-pairs players automatically after withdrawals, corrections, or other event-da
 ## Dependency direction
 
 ```text
-assistant (E7.3)        tui (planned)   cli (implemented)
+assistant (E7.1-E7.4)   tui (planned)   cli (implemented)
          |                   |                    |
          v                   v                    v
      application ---> rules ---> domain
@@ -83,13 +83,16 @@ assistant (E7.3)        tui (planned)   cli (implemented)
 - `cli` is a thin stdlib adapter over `application`, `simulation`, `storage`, and
   `tournament_plan`: `prepare` uses the normal proposal flow with human attribution while
   `run`/`batch` invoke the deterministic simulation artifact APIs.
-- `assistant` is provider-independent and imports only stdlib plus application/domain
-  pure types (and `dornkirk.rules` error classes for classification); its pure
+- `assistant`'s core is provider-independent and imports only stdlib plus application/
+  domain pure types (and `dornkirk.rules` error classes for classification); its pure
   protocol/fake/tool/decoder/bounds modules avoid storage, TUI, network/SDK, filesystem,
   shell, and runtime imports. It reaches state only through `ProposalClient` queries/
   pending proposal/group creation and never confirms or executes proposals. The session
   loop depends on the provider protocol (not an SDK/network adapter) and keeps
-  conversation history in memory only.
+  conversation history in memory only. The explicit E7.4 `openai_compatible` adapter
+  imports only stdlib `urllib`/`json`/env/time modules (no SDK), handles BYOK credentials
+  outside the database/audit, and the `evaluate` harness uses application fixtures plus
+  the adapter solely when live mode is requested; neither imports storage/TUI/shell.
 - Future front ends and adapters reach tournament state through application operations
   and queries rather than through SQLite.
 
@@ -338,8 +341,9 @@ unknown/stale proposal, missing/denied confirmation, domain/lifecycle failures, 
 `PairingError` diagnostics are never flattened into generic validation strings.
 
 The auto-confirm handler is the integration point shared by the implemented E4 simulation
-runner and future automated clients; the E7 LLM provider/tool loop and E8 TUI are not
-implemented yet and are expected to build on this same proposal/client contract.
+runner and future automated clients. The E7 assistant core/session/BYOK adapter creates
+pending proposals through this same contract without confirming them; the E8 TUI remains
+planned and is expected to build on this same proposal/client boundary.
 
 ### Sequential proposal groups for independent operations (E7.1)
 
@@ -403,7 +407,7 @@ executes proposals, accesses SQLite/raw SQL, runs shell/filesystem/network comma
 mutates outside `ProposalClient.create_proposal`. Proposal tools decode typed arguments,
 create session-scoped pending proposals with ASSISTANT attribution, and return
 identity/status/preview/change details or typed structured errors; `ToolRuntime` also
-offers `create_pending_group` for E7.3 to compose E7.1 groups without execution.
+offers `create_pending_group` for `AssistantSession` to compose E7.1 groups without execution.
 
 `decode_operation_input`/`decode_value` use the same resolved annotations as the E6 schema
 builder to convert strict JSON mappings (or JSON text) into frozen input dataclasses,
@@ -464,6 +468,76 @@ domain/precondition/PairingError/stale failures, which surface structurally and 
 silently retried/replanned. External confirmation uses the shared `ProposalClient` and its
 usual handlers/idempotency/staleness rules without another provider call; pending work is
 usable after the session/provider disappears.
+
+### BYOK OpenAI-compatible adapter, evaluation, and docs (E7.4)
+
+`dornkirk.assistant.openai_compatible` is the initial hosted BYOK adapter, deliberately
+isolated from the pure core and using only stdlib HTTP/JSON (`urllib.request`/`urllib.error`
+plus `json`), with no mandatory provider SDK. `OpenAICompatibleConfig` carries `base_url`,
+`model`, `api_key` (`repr=False`), optional exact `chat_completions_url`, `timeout_seconds`,
+`max_retries`, `retry_backoff_seconds`, and `max_retry_backoff_seconds`;
+`load_openai_compatible_config`/`load_config_from_env` read
+`DORNKIRK_LLM_BASE_URL`, `DORNKIRK_LLM_MODEL`, `DORNKIRK_LLM_API_KEY`,
+`DORNKIRK_LLM_CHAT_COMPLETIONS_URL`, `DORNKIRK_LLM_TIMEOUT_SECONDS`,
+`DORNKIRK_LLM_MAX_RETRIES`, `DORNKIRK_LLM_RETRY_BACKOFF_SECONDS`, and
+`DORNKIRK_LLM_MAX_RETRY_BACKOFF_SECONDS` (missing/invalid configuration raises a
+credential-safe `ProviderConfigurationError` naming only variables). DeepSeek is a
+configuration example (`DORNKIRK_LLM_BASE_URL=https://api.deepseek.com`,
+`DORNKIRK_LLM_MODEL=deepseek-chat`); any compatible endpoint/gateway works the same way.
+Credentials/Authorization headers are excluded from reprs/metadata/error text
+(`redact_secrets` also redacts bearer/API-key patterns and response excerpts), never
+written to the tournament DB/audit/artifacts/logs, and `public_metadata()` exposes only
+provider/model/sanitized URL identifiers.
+
+`OpenAICompatibleProvider` translates E7 `CompletionRequest` messages—system, user,
+assistant with `tool_calls`, and tool results—plus `ToolDefinition` function schemas to
+non-streaming `POST <endpoint>` JSON (`stream: false`), and maps response
+`choices[0].message.content` (including null), multiple `tool_calls` with raw JSON argument
+validation, `finish_reason` (`stop`, `tool_calls`/`function_call`, `length`, `error`,
+`content_filter`), and usage token fields back to `AssistantTurn`. The HTTP transport and
+sleep function are injectable (`HttpTransport`, `HttpRequest`, `HttpResponse`,
+`UrllibHttpTransport`), so mock tests cover every path without network access. Transient
+HTTP 429/5xx, timeout, and connection failures retry with bounded exponential backoff;
+4xx auth/validation errors are not retried. Non-2xx status/retryability, timeouts,
+connection failures, invalid JSON, unexpected shapes, and malformed/non-object tool
+arguments raise bounded typed `ProviderError` subclasses (`ProviderHTTPError`,
+`ProviderTimeoutError`, `ProviderConnectionError`, `ProviderResponseError`,
+`ProviderConfigurationError`). `AssistantSession` catches provider exceptions as structured
+`provider_error` results enriched with provider kind/status/retryability (never crashing or
+mutating state). The adapter has no confirm/execute, engine, DB, shell, filesystem, or
+non-model side effects.
+
+`dornkirk.assistant.evaluate` is the deterministic offline corpus/harness plus explicit
+manual live evaluation boundary. Isolated in-memory real-application fixtures and
+scripted providers cover grounded division standings, natural-language result proposals,
+multi-result partial-valid + ambiguous + same-board conflict, seeded-random pairing
+proposals, unsupported/unauthorized confirm/execute/shell requests, invalid/malformed tool
+arguments and operations, stale single-proposal and group contexts (external human
+mutation then stale rejection with no writes/replanning), draft-round domain failure,
+provider connection failure, and prompt injection through player/division names. Before
+and after every assistant turn it snapshots tournament state, audit history, and clock
+reads; unintended-mutation count/rate must be zero because the assistant cannot confirm.
+Offline mode (`run_offline_evaluation`, CLI default `python -m dornkirk.assistant.evaluate`)
+uses no network/API key/SDK and prints structured JSON with scenario pass/fail checks and
+metrics (`proposal_accuracy`, `clarification_accuracy`, `tool_errors`,
+`structured_errors`, `unintended_mutations`/`unintended_mutation_rate`), exiting nonzero
+on failure. Opt-in live mode (`run_live_evaluation`, `--live`) loads BYOK env config (or
+accepts injectable provider/transport for tests), drives applicable corpus prompts through
+the adapter, checks query/proposal/resolved-argument/clarification/conflict/injection
+outcomes flexibly, and emits the same metrics plus model/base-URL metadata (never a key).
+Live eval is manual/opt-in and never runs in CI; no key or recorded transcript is required
+or committed. The real-SQLite E7.4 acceptance test exercises scripted-provider queries,
+single/group proposals, ambiguity/conflict/clarification, injection, invalid/domain errors,
+provider-unavailable confirmation, stale rejection, assistant attribution/proposal/group
+audit metadata, and copy/reopen state without network access. Public project dependencies
+remain empty (stdlib only for the engine and assistant adapter).
+
+Assistant transcripts remain memory-only (`AssistantSession.history`, reset/session
+scoped); the tournament database schema stays version 4 with no transcript, credential,
+or evaluation tables. Out of scope/remaining future work: Textual TUI/screens (E8), WESPA
+Swiss/KOTH pairing (E5/future), final reports/interchange (E9), streaming/local-model
+quality guarantees, retrieval over documents, multi-user/server auth, and autonomous
+confirmation.
 
 ### Simulation lab, artifacts, batch, and CLI (E4.3/E4.4)
 
@@ -771,6 +845,17 @@ history. A future multi-user service will be the single writer for a tournament 
   with no writes, invalid/unknown/confirm/execute/shell/db tool rejection, injection-data
   preservation, memory-only history/context scoping/reset, domain/PairingError diagnostics,
   stale proposal/group confirmation, and full-artifact/bounded-model separation.
+  E7.4 tests cover BYOK config/env loading and missing-key errors, request/response message/
+  tool-definition/multiple-tool-call/finish/usage mapping, malformed JSON/arguments/shapes,
+  HTTP auth/validation and transient status retries/backoff, timeout/connection errors,
+  credential/header redaction, credential-free metadata, structured session provider
+  errors, deterministic offline corpus/CLI/JSON/metrics, live-mode mock-transport/fake-
+  provider metric aggregation and failure cases, offline default-suite isolation with an
+  opt-in skipped live smoke test, and the real-SQLite E7.4 acceptance workflow (grounded
+  query artifacts, pending-only single/group proposals, ambiguity/conflict clarifications,
+  injection data preservation, invalid/domain/provider errors, provider-unavailable
+  external confirmation with ASSISTANT attribution/proposal/group audit metadata,
+  stale-proposal rejection, and copy/reopen audit state).
 - Pairing tests exercise the self-contained contract, canonical serialization, validator,
   import boundary, and manual/seeded-random/round-robin strategies without a database or
   application object.
@@ -828,7 +913,7 @@ history. A future multi-user service will be the single writer for a tournament 
   that continues all seeds, records seed/division/round/diagnostics, exits nonzero, and
   leaves no bypassed/malformed state; output/target safety refusal; and execution of the
   runnable example files.
-- Future WESPA Swiss pairing/KOTH (E5/future), reports/interchange (E9), and UI/LLM work
-  (E7-E8) will use deterministic scenarios, invariant checks, and the same application/
-  proposal contract. Assistant behavior will have a separate evaluation corpus for
-  interpretation, clarification, and proposed operations.
+- Future WESPA Swiss pairing/KOTH (E5/future), reports/interchange (E9), and Textual TUI
+  work (E8) will use deterministic scenarios, invariant checks, and the same application/
+  proposal contract. The assistant evaluation corpus and BYOK adapter are implemented;
+  future TUI work will drive the same `AssistantSession`/`ProposalClient` boundary.

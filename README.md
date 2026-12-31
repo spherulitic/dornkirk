@@ -86,6 +86,26 @@ and a single SQLite tournament file, a client can:
   model turn become one E7.1 sequential group; contradictory or invalid entries are
   withheld/reported without blocking unrelated valid items; confirmation/execution remains
   external via `ProposalClient` and never requires another model call;
+- connect a BYOK hosted OpenAI-compatible model (including DeepSeek) through
+  `dornkirk.assistant.openai_compatible` using only the standard library HTTP/JSON client
+  (no mandatory provider SDK). `OpenAICompatibleConfig` / `OpenAICompatibleProvider` map
+  E7 messages, tool definitions, assistant `tool_calls`, tool results, finish reasons, and
+  usage to/from non-streaming `/chat/completions`; support configurable base URL or exact
+  chat-completions URL, model, API key, timeout, bounded retries/backoff, injectable HTTP
+  transport/sleep for offline tests, and credential-free metadata. HTTP/network/timeout/
+  malformed-response/tool-argument failures become bounded typed `ProviderError` values
+  surfaced structurally by the session; Authorization headers/API keys are redacted from
+  reprs and errors and never enter the tournament database, audit, artifacts, or logs;
+- run a deterministic offline assistant evaluation corpus through
+  `python -m dornkirk.assistant.evaluate` (scripted providers, no network/API key) and an
+  explicit opt-in `--live` mode through the BYOK adapter. Scenarios cover grounded
+  standings queries, result proposals, partial-valid multi-result ambiguity/conflict,
+  pairing proposals, unsupported/unauthorized requests, invalid tool arguments, stale
+  proposal/group contexts, engine/provider failures, and prompt injection through player/
+  division data. The structured JSON summary reports scenario pass/fail, checks,
+  proposal/clarification accuracy, tool-error counts, and unintended-mutation count/rate
+  (verified against tournament version/audit/clock state after assistant turns; must stay
+  zero because the model cannot confirm);
 - close, copy, and reopen the SQLite tournament file without losing tournament state,
   pairing provenance, standings inputs, or audit history;
 - run the E4 deterministic simulation lab over any valid plan/scenario: `SimulationRunner`
@@ -106,13 +126,20 @@ Remaining limitations:
   manual, seeded-random, and round-robin strategies, and rounds must be created explicitly
   before pairing; Dornkirk never re-pairs automatically after withdrawals, corrections,
   repairs, or other event-day changes.
-- Reports/print-quality output and interchange (E9), the Textual TUI (E8), and the live
-  hosted BYOK provider/evaluation work (E7.4) are not implemented. The provider-independent
-  E7.2 assistant core and E7.3 grounded session turn loop (tool catalog, JSON decoder,
-  bounded result runtime, scripted provider, reference tools, deterministic clarification/
-  multi-result grouping, and memory-only conversation session) are implemented; the
-  auto-confirm confirmation handler is the shared mechanism used by the E4 simulation
-  runner and future automated/assistant clients.
+- Reports/print-quality output and interchange (E9) and the Textual TUI (E8) are not
+  implemented. E7.1-E7.4 are implemented: sequential groups, registry-derived tools with
+  bounded results/JSON decoding, the grounded `AssistantSession` turn loop with scripted
+  or provider-supplied models, and the stdlib BYOK OpenAI-compatible/DeepSeek adapter plus
+  offline/live evaluation harness. Confirmation/execution remains external via the shared
+  `ProposalClient`; the assistant never confirms or executes its own work.
+- Assistant hosted-provider support is non-streaming only and does not claim offline/local
+  model quality or availability; no retrieval over manuals/documents, multi-user/server
+  auth, streaming responses, or autonomous confirmation is implemented. Live evaluation
+  calls are manual/opt-in and never run in CI; no live transcript or API key is stored in
+  the repository or tournament file, and conversation history is memory-only. The adapter
+  sends the system instructions, tournament scope identifiers, conversation messages, and
+  bounded tool-result data (which can include names/standings) to the configured endpoint,
+  so operators choose a provider/privacy policy appropriate for their tournament data.
 - The E4 simulation lab is test-only: `prepare` is the real-life setup step and its plan
   provenance/schedule live in the real tournament database, while simulation scenarios
   (master seed, dummy options, scripted overrides) are never persisted as real tournament
@@ -179,6 +206,67 @@ uv run python -m dornkirk.cli run examples/lab_plan.toml examples/lab_scenario.t
 uv run python -m dornkirk.cli batch examples/lab_plan.toml examples/lab_scenario.toml \
   --seeds 1-3 --output /tmp/dornkirk-e4/batch
 ```
+
+Run the deterministic assistant evaluation corpus (offline, scripted providers, no API key
+or network) and print the structured JSON summary:
+
+```sh
+uv run python -m dornkirk.assistant.evaluate
+uv run python -m dornkirk.assistant.evaluate --scenario grounded_standings_query
+uv run python -m dornkirk.assistant.evaluate --list
+```
+
+The command exits 0 only when every scenario passes with zero unintended mutations; it
+reports `proposal_accuracy`, `clarification_accuracy`, `tool_errors`,
+`structured_errors`, `unintended_mutations`, and `unintended_mutation_rate`.
+
+### BYOK OpenAI-compatible / DeepSeek configuration
+
+The hosted adapter is credential-free in source and uses only Python's standard library
+(`urllib` + `json`), with no SDK dependency. Configure it through environment variables
+outside the repository (never commit a key or put it in tournament databases/config files):
+
+```sh
+# DeepSeek example (use your own key from your shell/secret store; never commit it)
+export DORNKIRK_LLM_BASE_URL="https://api.deepseek.com"
+export DORNKIRK_LLM_MODEL="deepseek-chat"
+export DORNKIRK_LLM_API_KEY="<your-deepseek-api-key>"
+# Optional overrides:
+# export DORNKIRK_LLM_CHAT_COMPLETIONS_URL="https://api.deepseek.com/chat/completions"
+# export DORNKIRK_LLM_TIMEOUT_SECONDS="60"
+# export DORNKIRK_LLM_MAX_RETRIES="2"
+# export DORNKIRK_LLM_RETRY_BACKOFF_SECONDS="0.5"
+# export DORNKIRK_LLM_MAX_RETRY_BACKOFF_SECONDS="8"
+```
+
+For another OpenAI-compatible endpoint set `DORNKIRK_LLM_BASE_URL` (for example a gateway
+`.../v1`, with `chat_completions_url`/`DORNKIRK_LLM_CHAT_COMPLETIONS_URL` if `/chat/completions`
+is not under that base) and the provider's model name. `OpenAICompatibleConfig` can also be
+constructed directly with `base_url`, `model`, `api_key`, optional `chat_completions_url`,
+`timeout_seconds`, `max_retries`, `retry_backoff_seconds`, and
+`max_retry_backoff_seconds`; `OpenAICompatibleProvider(config, transport=...,
+sleep=...)` accepts an injectable `HttpTransport` and sleep function so normal tests make
+no network calls. Required env vars are `DORNKIRK_LLM_BASE_URL`, `DORNKIRK_LLM_MODEL`, and
+`DORNKIRK_LLM_API_KEY`; missing/invalid values raise a credential-safe
+`ProviderConfigurationError` naming only the variable.
+
+Optional live evaluation is manual/opt-in and uses the same env configuration (never run
+in CI; no key is needed for the default test suite):
+
+```sh
+uv run python -m dornkirk.assistant.evaluate --live
+# or one scenario:
+uv run python -m dornkirk.assistant.evaluate --live --scenario natural_language_result_proposal
+```
+
+The emitted JSON identifies only the provider, model, and sanitized base/endpoint URL
+(never the key). Live mode runs applicable corpus prompts against the chosen model and
+checks outcomes flexibly (grounded queries/no mutation, expected proposal operations and
+resolved arguments, clarification/no invalid proposal for ambiguity/conflict, no forbidden
+tools or mutations for injection attempts), reporting total/passed scenarios, proposal
+accuracy, tool errors, clarification accuracy, and unintended-mutation count/rate. The
+model never confirms its proposals; external operator confirmation still uses the shared
+`ProposalClient` after the session ends.
 
 Generated `*.db` tournament files and artifact output directories (`artifacts/`,
 `.dornkirk/`) are ignored and must not be committed.
@@ -644,6 +732,51 @@ groups through the shared `ProposalClient` even when the session/provider is gon
 pending work stays session-scoped while confirmed audit entries retain assistant
 attribution, `proposal_id`, and group metadata. No transcript persistence or schema change
 is added.
+
+### BYOK OpenAI-compatible adapter and assistant evaluation (E7.4)
+
+`dornkirk.assistant.openai_compatible` is the initial hosted adapter and remains separate
+from the pure core: the pure protocol/fake/tools/decoding/bounds/session modules still
+import no network/SDK/storage/TUI code, while this adapter uses only stdlib `urllib` and
+`json`. `OpenAICompatibleConfig` (or `load_openai_compatible_config()` /
+`load_config_from_env()`) holds the base URL or exact chat-completions URL, model, API key
+(`repr=False`), timeout, bounded retry count, and exponential backoff cap. The provider is
+`OpenAICompatibleProvider`, with injectable `HttpTransport` (`HttpRequest`/`HttpResponse`,
+default `UrllibHttpTransport`) and sleep callback; its `public_metadata()` returns only
+provider/model/sanitized URL identifiers. `build_openai_request_payload` and
+`map_openai_response` expose the non-streaming translation: system/user/assistant/tool
+messages, assistant `tool_calls`, E7.2 function tools/schemas, response choices/content
+(including `None`), multiple tool calls with raw JSON arguments, finish-reason mapping
+(`stop`, `tool_calls`/`function_call`, `length`, `error`, `content_filter`), and usage.
+Malformed response JSON, invalid shapes, malformed/non-object tool arguments, HTTP non-2xx
+(including status/retryability metadata), timeouts, connection failures, and invalid
+configurations raise bounded typed `ProviderError` subclasses
+(`ProviderHTTPError`/`ProviderTimeoutError`/`ProviderConnectionError`/
+`ProviderResponseError`/`ProviderConfigurationError`). Transient HTTP 429/5xx, timeout, and
+connection failures retry with deterministic bounded backoff; 4xx auth/validation errors
+are not retried. Credentials/Authorization values are redacted from errors, excerpts,
+reprs, metadata, and evaluation summaries; keys never enter the tournament database,
+audit, artifacts, or logs. The adapter only translates model turns—it has no
+confirm/execute or direct engine/database access, and `AssistantSession` catches provider
+failures as structured `provider_error` results with provider kind/status/retryability
+context without crashing or writing state.
+
+`dornkirk.assistant.evaluate` provides a deterministic offline corpus of isolated
+real-application fixtures and scripted providers covering grounded standings, natural
+language result proposals, multi-result partial valid + ambiguous + same-board conflict,
+pairing proposals, unsupported/unauthorized tools, invalid arguments, stale proposal and
+group contexts (external mutation then rejection without replanning/writes), draft-round
+domain failure, provider unavailability, and prompt injection through player/division
+names. The harness snapshots tournament state, audit history, and clock reads around every
+assistant turn to prove unintended mutation count/rate is zero; pending proposals/groups
+and external confirmation are verified separately. The offline CLI/API
+(`run_offline_evaluation`, `EvaluationSummary.to_json`, `main`) emits structured JSON with
+scenario checks and metrics and returns nonzero on failure. The opt-in live API/CLI
+(`run_live_evaluation` / `--live`) runs applicable prompts against the BYOK adapter,
+checks outcomes flexibly, emits model/base-URL metadata only and the same metrics
+(proposal/clarification accuracy, tool errors, unintended-mutation rate), and can be
+driven with an injected/mock provider/transport in tests. Live calls are manual only and
+never required in CI; no live transcript or key is committed.
 
 Runnable examples:
 
