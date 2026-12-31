@@ -33,7 +33,7 @@ behavior.
 | `simulation` | Implemented | Deterministic test-only simulation lab: versioned scenarios, seed derivation, dummy/scripted results, runner over E6 proposals, invariant checks, deterministic run JSON/HTML artifacts, and batch mode with reproducible failure summaries. Uses only application operations and the real SQLite adapter through the runner; no model provider. |
 | `cli` | Implemented | Headless stdlib argparse entry point (`python -m dornkirk.cli`) for real `prepare`, isolated simulation `run`/`simulate`, and seed-list/range `batch` commands with clear output safety and exit codes. |
 | `reports` | Planned | Deterministic pairing sheets, standings, and printable or machine-readable artifacts (E9). Simple simulation inspection HTML exists in `simulation`, not final print-quality reporting. |
-| `assistant` | Implemented (E7.2 core) | Provider-independent non-streaming provider/message/tool types, scripted/fake provider, registry-derived query/proposal tools plus deterministic reference tools, schema/type-driven JSON input decoding, bounded deterministic tool results with explicit truncation metadata/full handles, and a pending-proposal-only tool runtime. No provider SDK/network/UI/storage imports; live session loop and hosted adapter remain E7.3/E7.4. |
+| `assistant` | Implemented (E7.3 session) | Provider-independent non-streaming provider/message/tool types, scripted/fake provider, registry-derived query/proposal tools plus deterministic reference tools, schema/type-driven JSON input decoding, bounded deterministic tool results with explicit truncation metadata/full handles, pending-proposal-only tool runtime, and the bounded memory-only `AssistantSession` turn loop with grounded query artifacts, deterministic clarification/candidate handling, same-board conflict withholding, multi-result E7.1 grouping, and structured turn errors. No provider SDK/network/UI/storage imports; hosted BYOK adapter/live evaluation remain E7.4. |
 | `tui` | Planned | The first interactive Textual front end (E8). |
 
 The `pairing` package is self-contained. It uses its own frozen request/result types and
@@ -48,7 +48,7 @@ re-pairs players automatically after withdrawals, corrections, or other event-da
 ## Dependency direction
 
 ```text
-assistant (E7.2 core)   tui (planned)   cli (implemented)
+assistant (E7.3)        tui (planned)   cli (implemented)
          |                   |                    |
          v                   v                    v
      application ---> rules ---> domain
@@ -87,7 +87,9 @@ assistant (E7.2 core)   tui (planned)   cli (implemented)
   pure types (and `dornkirk.rules` error classes for classification); its pure
   protocol/fake/tool/decoder/bounds modules avoid storage, TUI, network/SDK, filesystem,
   shell, and runtime imports. It reaches state only through `ProposalClient` queries/
-  pending proposal creation and never confirms or executes proposals.
+  pending proposal/group creation and never confirms or executes proposals. The session
+  loop depends on the provider protocol (not an SDK/network adapter) and keeps
+  conversation history in memory only.
 - Future front ends and adapters reach tournament state through application operations
   and queries rather than through SQLite.
 
@@ -425,6 +427,44 @@ full engine result/full JSON payload and a bounded model payload with a retrieva
 precondition/domain errors, and `PairingError` codes/messages/context are preserved
 structurally; truncation is explicit and never silently substitutes official numbers.
 
+### Grounded assistant session turn loop (E7.3)
+
+`AssistantSession` binds the shared `TournamentService`/`ProposalClient` to a `Provider`
+(including deterministic `ScriptedProvider`/`FakeProvider`), `ToolRuntime`, assistant
+`RequestContext`, and optional `SessionBounds`/tool `BoundsConfig`. It runs a bounded
+non-streaming loop: stable system instructions (`ASSISTANT_SYSTEM_INSTRUCTIONS` /
+`build_session_instructions`) plus current tournament/division/round *scope identifiers*,
+memory-only conversation history, and generated tool definitions are sent to the provider;
+permitted query/reference/proposal calls execute; bounded tool-result messages append; and
+iterations continue until final assistant text or a structured error. Provider exceptions,
+scripted exhaustion, malformed/non-`AssistantTurn` responses, duplicate call IDs,
+`finish_reason=length/error`, and loop/tool-call/timeout bounds return typed
+`AssistantTurnError` results and never write tournament state or execute rejected tool
+batches. `set_context`/`update_context`/`clear_context`, `history`/`reset_history`, and
+injectable monotonic timeout support are public session controls; transcript data is never
+persisted in the tournament database.
+
+`AssistantTurnResult` separates model prose from full structured execution data:
+`AssistantToolExecution` retains raw engine results/full payloads/result handles and bounded
+model content, `QueryArtifact` exposes official engine results for independent UI display,
+`PendingProposalInfo`/`PendingGroupInfo` retain IDs and previews, `AssistantClarification`
+and `AssistantBoardConflict` preserve deterministic candidates/conflict claims, and
+`AssistantTurnError` preserves engine category/field/context and `PairingError` diagnostics.
+Reference tools returning ambiguous/not-found produce structured clarifications with
+candidates and no automatic proposals. Proposal calls in one model turn are decoded
+individually: malformed calls become per-call errors; all `record_game_result`/
+`correct_game_result`/other board-result claims targeting the same division/round/board
+are withheld as a structured same-board conflict when more than one call targets that board
+(duplicate or contradictory claims alike); remaining valid calls are composed through
+`ProposalClient.create_group` (single call may remain a single pending proposal) so accepted
+items become one E7.1 sequential pending group with per-item previews/identities and
+planning failures mapped back to their tool-call IDs. Unrelated valid entries still succeed,
+and no proposal is auto-confirmed/executed. Engine validation remains the backstop for
+domain/precondition/PairingError/stale failures, which surface structurally and are never
+silently retried/replanned. External confirmation uses the shared `ProposalClient` and its
+usual handlers/idempotency/staleness rules without another provider call; pending work is
+usable after the session/provider disappears.
+
 ### Simulation lab, artifacts, batch, and CLI (E4.3/E4.4)
 
 The E4 simulation package is a test-only lab built on the same application/E6 proposal
@@ -722,6 +762,15 @@ history. A future multi-user service will be the single writer for a tournament 
   bounded result limits/truncation/full handles/diagnostics/error/serialization and
   injection-like data, all query/reference/proposal runtime paths without side effects,
   pending-only/no-confirm behavior, and import boundaries (no storage/TUI/network/SDK).
+  E7.3 session tests cover grounded natural-language query turns with official artifacts,
+  deterministic found/ambiguous/not-found reference clarifications without proposals,
+  pending-only proposal turns with external confirmation after provider unavailability,
+  multi-result sequential grouping with per-call previews/failures and idempotent external
+  confirmation, same-board contradictory/duplicate claim withholding alongside unrelated
+  valid boards, provider/malformed/truncated/exhausted and tool/loop/timeout bound errors
+  with no writes, invalid/unknown/confirm/execute/shell/db tool rejection, injection-data
+  preservation, memory-only history/context scoping/reset, domain/PairingError diagnostics,
+  stale proposal/group confirmation, and full-artifact/bounded-model separation.
 - Pairing tests exercise the self-contained contract, canonical serialization, validator,
   import boundary, and manual/seeded-random/round-robin strategies without a database or
   application object.

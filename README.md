@@ -75,6 +75,17 @@ and a single SQLite tournament file, a client can:
   deterministic JSON tool results with explicit truncation metadata and retrievable full
   results, and an offline scripted/fake provider. No confirm/execute, raw SQL, shell,
   filesystem, network, or provider-SDK tool is exposed;
+- run grounded assistant sessions through `dornkirk.assistant`: `AssistantSession` binds
+  the shared `TournamentService`/`ProposalClient`, E7.2 tool runtime, fake/scripted or
+  caller-supplied provider, and assistant-attributed context in a bounded non-streaming
+  turn loop with memory-only conversation history and configurable tournament/division/
+  round scoping. It returns structured `AssistantTurnResult` artifacts (prose separately
+  from full query/engine results and bounded model messages), deterministic reference
+  clarifications/candidates, pending proposal/group IDs+previews, same-board conflict
+  clarifications, and typed provider/tool/bound errors. Multiple proposal calls in one
+  model turn become one E7.1 sequential group; contradictory or invalid entries are
+  withheld/reported without blocking unrelated valid items; confirmation/execution remains
+  external via `ProposalClient` and never requires another model call;
 - close, copy, and reopen the SQLite tournament file without losing tournament state,
   pairing provenance, standings inputs, or audit history;
 - run the E4 deterministic simulation lab over any valid plan/scenario: `SimulationRunner`
@@ -96,11 +107,12 @@ Remaining limitations:
   before pairing; Dornkirk never re-pairs automatically after withdrawals, corrections,
   repairs, or other event-day changes.
 - Reports/print-quality output and interchange (E9), the Textual TUI (E8), and the live
-  assistant session/provider work (E7.3-E7.4) are not implemented. The provider-independent
-  E7.2 assistant core (tool catalog, JSON decoder, bounded result runtime, scripted
-  provider, and reference tools) is implemented; the auto-confirm confirmation handler is
-  the shared mechanism used by the E4 simulation runner and future automated/assistant
-  clients.
+  hosted BYOK provider/evaluation work (E7.4) are not implemented. The provider-independent
+  E7.2 assistant core and E7.3 grounded session turn loop (tool catalog, JSON decoder,
+  bounded result runtime, scripted provider, reference tools, deterministic clarification/
+  multi-result grouping, and memory-only conversation session) are implemented; the
+  auto-confirm confirmation handler is the shared mechanism used by the E4 simulation
+  runner and future automated/assistant clients.
 - The E4 simulation lab is test-only: `prepare` is the real-life setup step and its plan
   provenance/schedule live in the real tournament database, while simulation scenarios
   (master seed, dummy options, scripted overrides) are never persisted as real tournament
@@ -597,6 +609,41 @@ strategy-option unions from the sibling `strategy` field, rejecting ambiguous in
 explicit `TruncationEvent` metadata; `ToolExecutionResult` keeps the raw full engine
 result and an unbounded JSON payload plus a bounded model payload and retrievable
 `result-<n>` full-result handle.
+
+### Grounded assistant sessions (E7.3)
+
+`AssistantSession` runs bounded, non-streaming chat-plus-tools turns over the shared
+`TournamentService`/`ProposalClient`, `ToolRuntime`, and a provider (`ScriptedProvider`/
+`FakeProvider` or any `Provider`). It requires an assistant-attributed `RequestContext`,
+keeps conversation history in memory only, and stores only current tournament/division/
+round scope identifiers as prompt context—never a cached authoritative snapshot. Each
+turn builds stable testable system instructions (`ASSISTANT_SYSTEM_INSTRUCTIONS` /
+`build_session_instructions`), conversation history, and E7.2 tool definitions; calls the
+provider; executes read-only query/reference tools and pending-only proposal tools; appends
+bounded tool-result messages; and iterates to final assistant text or a typed structured
+failure. `SessionBounds` limits provider iterations, tool calls per iteration/total, history
+size, and optional timeout via an injectable monotonic clock.
+
+`AssistantTurnResult` exposes final prose, full `AssistantToolExecution` records with raw
+engine results/full payloads and separate bounded model content, `QueryArtifact` values for
+independent UI rendering of official engine tables/numbers, pending proposal/group
+identities and previews, structured reference clarifications/candidates and same-board
+conflicts, and typed `AssistantTurnError` payloads preserving engine ErrorCategory,
+domain context, and `PairingError` diagnostics. Reference ambiguity/not-found results remain
+structured clarifications and never auto-create proposals. Multiple proposal calls in one
+model turn are decoded and planned through one E7.1 `ProposalClient.create_group` with
+per-tool-call result mapping, accepted item identities/previews, and structured planning
+failures while unrelated valid calls succeed; same-board contradictory or duplicate result
+claims are detected deterministically and all claims for that board are withheld as
+structured conflict clarifications before any pending group is created. A single proposal
+call may remain a single pending proposal. Invalid JSON/unknown/confirm/execute/shell/db
+tool calls return structured errors; provider exceptions/exhaustion/malformed turns/length
+truncation and loop/tool/timeout bounds never write tournament state or execute proposals.
+Nothing in the session confirms or executes; external callers confirm pending proposals/
+groups through the shared `ProposalClient` even when the session/provider is gone, and
+pending work stays session-scoped while confirmed audit entries retain assistant
+attribution, `proposal_id`, and group metadata. No transcript persistence or schema change
+is added.
 
 Runnable examples:
 
