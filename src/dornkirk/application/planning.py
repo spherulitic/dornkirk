@@ -37,6 +37,7 @@ from dornkirk.application.registry import (
     AddDraftBoardInput,
     AddDraftStandaloneOutcomeInput,
     AddPlayerInput,
+    ApplyWespaPlayerRecordInput,
     CompleteTournamentInput,
     ConfirmationPolicy,
     ConvertGameToByeForfeitInput,
@@ -45,6 +46,7 @@ from dornkirk.application.registry import (
     CorrectStandaloneOutcomeSpreadInput,
     CreateRoundInput,
     CreateTournamentInput,
+    MarkPlayerNewUnratedInput,
     MovePlayerInput,
     PairRoundInput,
     PrepareTournamentInput,
@@ -83,6 +85,7 @@ from dornkirk.domain import (
     InvalidValueError,
     PairingProvenance,
     Player,
+    PlayerDetails,
     PlayerId,
     PlayerNotFoundError,
     Round,
@@ -94,9 +97,12 @@ from dornkirk.domain import (
     TournamentId,
     TournamentNotInProgressError,
     TournamentStatus,
+    WespaValidation,
+    WespaValidationStatus,
 )
 from dornkirk.pairing import QuartileOptions, serialize_request, serialize_trace
 from dornkirk.tournament_plan import TournamentPlan
+from dornkirk.wespa import WespaPlayerRecord
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,6 +255,12 @@ def _dispatch_planner(
             return _plan_add_player(base, _typed(arguments, AddPlayerInput), id_generator)
         case "update_player":
             return _plan_update_player(base, _typed(arguments, UpdatePlayerInput))
+        case "apply_wespa_player_record":
+            return _plan_apply_wespa_player_record(
+                base, _typed(arguments, ApplyWespaPlayerRecordInput)
+            )
+        case "mark_player_new_unrated":
+            return _plan_mark_player_new_unrated(base, _typed(arguments, MarkPlayerNewUnratedInput))
         case "move_player":
             return _plan_move_player(base, _typed(arguments, MovePlayerInput))
         case "renumber_player":
@@ -541,6 +553,80 @@ def _plan_update_player(current: Tournament, arguments: UpdatePlayerInput) -> _T
         ("wespa_id", arguments.details.wespa_id),
         ("rating", arguments.details.rating),
         ("country", arguments.details.country),
+    )
+    return _Transition(updated, audit_details)
+
+
+def _locate_player_details(current: Tournament, player_id: PlayerId) -> PlayerDetails:
+    for division in current.divisions:
+        for player in division.players:
+            if player.id == player_id:
+                return player.details
+    raise PlayerNotFoundError(player_id)
+
+
+def _plan_apply_wespa_player_record(
+    current: Tournament,
+    arguments: ApplyWespaPlayerRecordInput,
+) -> _Transition:
+    if not isinstance(arguments.record, WespaPlayerRecord):
+        raise InvalidOperationInputError(
+            "apply_wespa_player_record",
+            "record must be a WespaPlayerRecord",
+            field="record",
+        )
+    record = arguments.record
+    validation = WespaValidation(
+        status=WespaValidationStatus.VERIFIED,
+        source_url=record.source_url,
+        retrieved_at=arguments.retrieved_at,
+        snapshot_digest=record.snapshot_digest(),
+    )
+    details = PlayerDetails(
+        name=record.name,
+        wespa_id=record.player_id,
+        rating=record.rating,
+        country=record.country,
+        wespa_validation=validation,
+    )
+    updated = current.update_player(arguments.player_id, details)
+    audit_details: AuditDetails = (
+        ("player_id", str(arguments.player_id)),
+        ("name", details.name),
+        ("wespa_id", details.wespa_id),
+        ("rating", details.rating),
+        ("country", details.country),
+        ("wespa_validation_status", validation.status.value),
+        ("wespa_source_url", validation.source_url),
+        ("wespa_retrieved_at", arguments.retrieved_at.isoformat()),
+        ("wespa_snapshot_digest", validation.snapshot_digest),
+    )
+    return _Transition(updated, audit_details)
+
+
+def _plan_mark_player_new_unrated(
+    current: Tournament,
+    arguments: MarkPlayerNewUnratedInput,
+) -> _Transition:
+    existing = _locate_player_details(current, arguments.player_id)
+    details = PlayerDetails(
+        name=existing.name,
+        wespa_id=None,
+        rating=existing.rating,
+        country=existing.country,
+        wespa_validation=WespaValidation(status=WespaValidationStatus.CONFIRMED_NEW),
+    )
+    updated = current.update_player(arguments.player_id, details)
+    audit_details: AuditDetails = (
+        ("player_id", str(arguments.player_id)),
+        ("name", details.name),
+        ("wespa_id", None),
+        ("rating", details.rating),
+        ("country", details.country),
+        ("wespa_validation_status", details.wespa_validation.status.value),
+        ("wespa_source_url", None),
+        ("wespa_retrieved_at", None),
+        ("wespa_snapshot_digest", None),
     )
     return _Transition(updated, audit_details)
 

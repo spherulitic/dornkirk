@@ -45,6 +45,8 @@ from dornkirk.domain import (
     Tournament,
     TournamentId,
     TournamentStatus,
+    WespaValidation,
+    WespaValidationStatus,
     decode_schedule_policy_options,
     encode_schedule_policy_options,
 )
@@ -512,8 +514,10 @@ class SqliteTournamentRepository:
                 self._connection.execute(
                     """
                     INSERT INTO players (
-                        id, division_id, display_number, name, wespa_id, rating, country, status
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        id, division_id, display_number, name, wespa_id, rating, country, status,
+                        wespa_validation_status, wespa_source_url, wespa_retrieved_at,
+                        wespa_snapshot_digest
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
                         division_id = excluded.division_id,
                         display_number = excluded.display_number,
@@ -521,7 +525,11 @@ class SqliteTournamentRepository:
                         wespa_id = excluded.wespa_id,
                         rating = excluded.rating,
                         country = excluded.country,
-                        status = excluded.status
+                        status = excluded.status,
+                        wespa_validation_status = excluded.wespa_validation_status,
+                        wespa_source_url = excluded.wespa_source_url,
+                        wespa_retrieved_at = excluded.wespa_retrieved_at,
+                        wespa_snapshot_digest = excluded.wespa_snapshot_digest
                     """,
                     (
                         str(player.id),
@@ -532,6 +540,14 @@ class SqliteTournamentRepository:
                         details.rating,
                         details.country,
                         player.status.value,
+                        details.wespa_validation.status.value,
+                        details.wespa_validation.source_url,
+                        (
+                            None
+                            if details.wespa_validation.retrieved_at is None
+                            else details.wespa_validation.retrieved_at.isoformat()
+                        ),
+                        details.wespa_validation.snapshot_digest,
                     ),
                 )
 
@@ -853,7 +869,9 @@ class SqliteTournamentRepository:
         ).fetchall()
         player_rows = self._connection.execute(
             """
-            SELECT id, division_id, display_number, name, wespa_id, rating, country, status
+            SELECT id, division_id, display_number, name, wespa_id, rating, country, status,
+                   wespa_validation_status, wespa_source_url, wespa_retrieved_at,
+                   wespa_snapshot_digest
             FROM players
             ORDER BY division_id ASC, display_number ASC
             """
@@ -905,11 +923,21 @@ class SqliteTournamentRepository:
                 division_key = str(player_row[1])
                 if division_key not in division_ids:
                     raise ValueError(f"player references unknown division {division_key}")
+                retrieved_at = (
+                    None if player_row[10] is None else datetime.fromisoformat(str(player_row[10]))
+                )
+                validation = WespaValidation(
+                    status=WespaValidationStatus(str(player_row[8])),
+                    source_url=(None if player_row[9] is None else str(player_row[9])),
+                    retrieved_at=retrieved_at,
+                    snapshot_digest=(None if player_row[11] is None else str(player_row[11])),
+                )
                 details = PlayerDetails(
                     name=str(player_row[3]),
                     wespa_id=(None if player_row[4] is None else str(player_row[4])),
                     rating=None if player_row[5] is None else int(player_row[5]),
                     country=(None if player_row[6] is None else str(player_row[6])),
+                    wespa_validation=validation,
                 )
                 player = Player(
                     id=PlayerId(UUID(str(player_row[0]))),

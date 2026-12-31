@@ -34,8 +34,10 @@ EXPECTED_CLASSIFICATION: dict[str, tuple[OperationKind, ConfirmationPolicy]] = {
     "add_draft_board": (OperationKind.MUTATION, ConfirmationPolicy.NONE),
     "add_draft_standalone_outcome": (OperationKind.MUTATION, ConfirmationPolicy.NONE),
     "add_player": (OperationKind.MUTATION, ConfirmationPolicy.NONE),
+    "apply_wespa_player_record": (OperationKind.MUTATION, ConfirmationPolicy.CONFIRM),
     "audit_history": (OperationKind.QUERY, ConfirmationPolicy.NONE),
     "complete_tournament": (OperationKind.MUTATION, ConfirmationPolicy.CONFIRM),
+    "mark_player_new_unrated": (OperationKind.MUTATION, ConfirmationPolicy.CONFIRM),
     "convert_game_to_bye_forfeit": (OperationKind.MUTATION, ConfirmationPolicy.CONFIRM),
     "correct_bye_forfeit_spread": (OperationKind.MUTATION, ConfirmationPolicy.NONE),
     "correct_game_result": (OperationKind.MUTATION, ConfirmationPolicy.NONE),
@@ -79,8 +81,10 @@ EXPECTED_AUDIT_OPERATIONS: dict[str, str | None] = {
     "add_draft_board": "round.board.add",
     "add_draft_standalone_outcome": "round.standalone.add",
     "add_player": "player.add",
+    "apply_wespa_player_record": "player.wespa_verify",
     "audit_history": None,
     "complete_tournament": "tournament.complete",
+    "mark_player_new_unrated": "player.wespa_confirm_new",
     "convert_game_to_bye_forfeit": "result.game.convert_to_bye_forfeit",
     "correct_bye_forfeit_spread": "result.bye_forfeit.correct_spread",
     "correct_game_result": "result.game.correct",
@@ -149,7 +153,7 @@ def test_registry_covers_exactly_public_service_methods() -> None:
     methods = _public_service_methods()
     registry_names = set(OPERATION_REGISTRY.names())
 
-    assert len(methods) == 42
+    assert len(methods) == 44
     assert registry_names == set(methods)
     assert len(registry_names) == len(OPERATION_REGISTRY) == len(methods)
     for entry in OPERATION_REGISTRY:
@@ -306,7 +310,7 @@ def test_registry_access_does_not_execute_or_mutate_service_state() -> None:
     repository = InMemoryTournamentRepository()
     service = TournamentService(repository)
 
-    assert len(list_operations()) == len(input_dataclasses()) == 42
+    assert len(list_operations()) == len(input_dataclasses()) == 44
     for entry in OPERATION_REGISTRY:
         assert get_operation(entry.name) is entry
 

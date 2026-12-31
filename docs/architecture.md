@@ -14,7 +14,7 @@ behavior.
   model provider or terminal UI; Textual is an optional `dornkirk[tui]` extra imported
   only by the TUI panes/entry point.
 - **A tournament is a local record.** Each tournament is stored in one SQLite database
-  file (schema version 4) that can be copied, archived, and inspected independently.
+  file (schema version 5) that can be copied, archived, and inspected independently.
 - **Changes are explicit and attributable.** Every successful mutation records who or
   what requested it, which operation ran, and what changed.
 - **Rules and draws are reproducible.** The `wespa 0.1` profile is pure and versioned.
@@ -30,11 +30,12 @@ behavior.
 | `tournament_plan` | Implemented | Self-contained pure versioned tournament-plan model, TOML/JSON parse and canonical serialization, grouping resolution, schedule resolution (including ranking/Swiss/Quartile strategy options, explicit per-round `as_of_round`, and Quartile block windows), deterministic TOML emission, and plan digests. Imports only the standard library and its own package. |
 | `application` | Implemented | Per-tournament setup, plan preparation, effective-plan derivation/export, round, pairing, result, correction, and event-day operations and queries; attribution and audit records; clock/ID protocols; repository contract with an in-memory implementation; operation/query registry, deterministic schemas, confirmation policy metadata, human-reference resolution helpers, pure mutation planning/preview, registry-backed dispatch, and the session-scoped proposal/confirmation client. Uses `rules` to answer standings queries, `pairing` to project as-of snapshots, validate, persist, and trace draft pairings, and `tournament_plan` to resolve and serialize plans; enforces Quartile three-round block continuity from persisted provenance. |
 | `rules` | Implemented | Pure, versioned scoring profiles and derived division standings. Imports only `domain`; no I/O. Currently registers `wespa 0.1`. |
-| `storage` | Implemented | One-file SQLite repository at schema version 4, transactional migrations, prepared-plan/schedule persistence (with optional schedule as-of metadata wrapped inside existing `options_json`), audit persistence, constraint enforcement, and optimistic version checks. |
+| `storage` | Implemented | One-file SQLite repository at schema version 5, transactional migrations, prepared-plan/schedule persistence (with optional schedule as-of metadata wrapped inside existing `options_json`), audit persistence, constraint enforcement, and optimistic version checks. |
 | `pairing` | Implemented | Self-contained pure pairing contracts, shared validation, canonical request/trace serialization, reusable ranking/orientation/bye helpers, manual/seeded-random/round-robin baseline strategies, ranked King-of-the-Hill/Queen-of-the-Hill strategies, regular WESPA Swiss (score groups, hard repeat cap, promotion/float/fallback), and fixed-group three-round Quartile (8-15 shapes, canonical schedules/byes, block selection), all with structured trace events. Imports only the standard library and its own package; no storage, domain/rules/application, UI, or LLM dependency. |
 | `simulation` | Implemented | Deterministic test-only simulation lab: versioned scenarios, seed derivation, dummy/scripted results, runner over E6 proposals, E5 plan strategies/options/as-of/Quartile block seed handling, invariant checks including persisted schedule/as-of provenance, deterministic run JSON/HTML artifacts, and batch mode with reproducible failure summaries. Uses only application operations and the real SQLite adapter through the runner; no model provider. |
-| `cli` | Implemented | Headless stdlib argparse entry point (`python -m dornkirk.cli`) for real `prepare` (including E5 plan/options/as-of schedules without schema bump), isolated simulation `run`/`simulate`, and seed-list/range `batch` commands with clear output safety and exit codes. |
-| `reports` | Planned (reference-dependent E9) | Deterministic pairing sheets, standings, and printable or machine-readable artifacts/interchange (E9). Simple simulation inspection HTML exists in `simulation`, not final print-quality reporting. |
+| `cli` | Implemented | Headless stdlib argparse entry point (`python -m dornkirk.cli`) for real `prepare`, isolated simulation `run`/`simulate`, seed-list/range `batch`, read-only `reports`, WESPA `wespa-search`/`wespa-verify`/`wespa-confirm-new`, and `export-tou` commands with clear output safety and exit codes. |
+| `reporting` | Implemented (E9) | Pure immutable report models and self-contained printable HTML renderers (pairings, standings, scorecards, index). No engine, storage, network, UI, or LLM dependency; application builds snapshots and official standings. `simulation` inspection HTML remains separate. |
+| `wespa` | Implemented (E9) | Read-only public WESPA player-directory adapter (search/exact lookup, injectable network, typed errors, snapshot digest), immutable player records, and deterministic round-indexed `.TOU` export/preflight/write helpers. No write API, credentials, or automatic upload; external formats stay out of the domain. |
 | `assistant` | Implemented (E7.1-E7.4) | Provider-independent non-streaming provider/message/tool types, scripted/fake provider, registry-derived query/proposal tools plus deterministic reference tools, schema/type-driven JSON input decoding, bounded deterministic tool results with explicit truncation metadata/full handles, pending-proposal-only tool runtime, and the bounded memory-only `AssistantSession` turn loop with grounded query artifacts, deterministic clarification/candidate handling, same-board conflict withholding, multi-result E7.1 grouping, and structured turn errors. E7.4 adds a stdlib-only BYOK OpenAI-compatible/DeepSeek HTTP/JSON adapter with bounded retries/typed errors/credential redaction and a deterministic offline plus opt-in live evaluation harness/metrics. Pure core modules avoid network/UI/storage; only the explicit adapter module imports HTTP/env stdlib code and no provider SDK is required. |
 | `tui` | Implemented shell, conversation, score entry, pending review, artifacts (E8.1-E8.3) | Optional Textual front end (`python -m dornkirk.tui`, `dornkirk[tui]`) with an open/create launcher and keyboard-first shell. A UI-agnostic `TournamentSession` controller owns the public SQLite repository lifecycle, shared human/assistant `ProposalClient`, `TournamentService` queries/operations, fast human-attributed score/correction/no-show flows, conversation gateway/scope/history/artifact-open boundaries, and pending single/group review/confirm/reject; panes render roster, pairings, results, standings, score entry, a conversation pane with independent structured engine artifacts/clarifications/pending notifications, faithful pending previews, and external artifact opening through an injectable opener with explicit refresh/help/empty/stale/error/offline states. A provider-independent `tui/assistant.py` gateway adapter binds E7 `AssistantSession` with injectable providers/factories and default CLI BYOK env configuration; no direct SQLite/SQL or provider SDK exists in panes/widgets, Textual stays optional, and artifacts remain separate from TUI/tournament data paths. |
 
@@ -98,6 +99,13 @@ assistant (E7.1-E7.4)   tui (E8.1-E8.3)     cli (implemented)
 - `cli` is a thin stdlib adapter over `application`, `simulation`, `storage`, and
   `tournament_plan`: `prepare` uses the normal proposal flow with human attribution while
   `run`/`batch` invoke the deterministic simulation artifact APIs.
+- `reporting` imports only the standard library and its own view models; it never
+  imports domain, application, rules, storage, simulation, network, or UI code.
+- `wespa` is an adapter package for external player/format boundaries. Its API module
+  imports stdlib networking/JSON only behind an injectable fetcher and never touches
+  storage; the `.TOU` module consumes immutable domain snapshots and writes files only in
+  its explicit writer. Application imports `wespa` for player validation and CLI reports;
+  domain does not import `wespa` (validation state is a domain value object).
 - `assistant`'s core is provider-independent and imports only stdlib plus application/
   domain pure types (and `dornkirk.rules` error classes for classification); its pure
   protocol/fake/tool/decoder/bounds modules avoid storage, TUI, network/SDK, filesystem,
@@ -259,7 +267,7 @@ JSON, matching SHA-256 digest, immutable player-key to `PlayerId` mapping, and i
 division-key to `DivisionId` mapping. Live schedule defaults are domain
 `DivisionPairingSchedule`/`RoundPairingPolicy` values keyed by division ID and positive
 round number with strategy identifier/version, canonical JSON-object options, and
-optional explicit `as_of_round`. SQLite schema version 4 is unchanged: policies with
+optional explicit `as_of_round`. SQLite schema version 5 carries forward the v4 scheduling layout: policies with
 as-of metadata are stored in the existing `pairing_schedule.options_json` column under a
 canonical `$dornkirk_schedule_policy` wrapper object, while policies without it keep the
 historical plain options-object representation, so existing files and schema-v3-to-v4
@@ -613,9 +621,9 @@ remain empty (stdlib only for the engine and assistant adapter).
 
 Assistant transcripts remain memory-only (`AssistantSession.history`, reset/session
 scoped; the TUI gateway also clears its memory-only turns on open/close/switch/reset); the
-tournament database schema stays version 4 with no transcript, credential, or evaluation
-tables. Out of scope/remaining future work: final reports/interchange (E9, the remaining
-reference-dependent epic), hosted/web front end, multi-user/server auth,
+tournament database schema stays version 5 with no transcript, credential, or evaluation
+tables. Out of scope/remaining future work: remote WESPA API submission (WESPA currently
+accepts email `.TOU` submissions), hosted/web front end, multi-user/server auth,
 streaming/local-model quality guarantees, retrieval over documents, and autonomous
 confirmation.
 
@@ -905,7 +913,7 @@ display number ascending, then stable player ID as display fallback. Players equ
 points and spread share a standard competition rank (for example `1, 2, 2, 4`); display
 number and player ID only order tied rows. Ratings and prize rankings are not derived.
 
-## SQLite persistence (schema version 4)
+## SQLite persistence (schema version 5)
 
 Each SQLite file holds one tournament, its divisions, roster, rounds, participants, boards,
 outcomes, audit entries, and migration history. The repository applies schema migrations
@@ -948,7 +956,7 @@ Schema version 4 contains:
   strategy checks, and JSON-object option checks; E5 explicit `as_of_round` metadata is
   wrapped inside this existing `options_json` column under the canonical
   `$dornkirk_schedule_policy` object only when present (plain options JSON otherwise), so
-  schema v4 and all existing rows/migrations are unchanged;
+  valid v1-v4 files migrate transactionally to schema v5, preserving existing rows;
 - `audit_entries` and `schema_migrations`.
 
 Foreign keys, uniqueness constraints, and triggers protect invariants: participants and
@@ -1028,7 +1036,7 @@ history. A future multi-user service will be the single writer for a tournament 
   idempotency, collision-safe group details, and SQLite copy/reopen round-trips. Plan tests
   cover domain
   provenance/schedule validation and preservation, preparation preview/direct/proposal
-  parity, effective-plan derivation/export, manual-tournament behavior, and schema v4
+  parity, effective-plan derivation/export, manual-tournament behavior, and schema v5
   storage/corruption behavior.
 - Assistant tests cover provider protocol/scripted fake behavior, registry-derived catalog
   counts/kinds/names/schemas and fake-registry additions, every registered input contract
@@ -1165,8 +1173,10 @@ history. A future multi-user service will be the single writer for a tournament 
   copy/reopen equality, manual bye reassignment/provenance clearing; persisted E5
   plan/schedule/prepare/simulation/CLI evidence; example execution; and architecture/
   import-boundary plus schema-v4/no-migration assertions.
-- Remaining future work is E9 reports/printable and machine-readable artifacts/interchange
-  (reference-dependent), hosted/web front end, multi-user/server auth, streaming/local-
-  model quality, and document retrieval; these reuse the same application/proposal,
-  provider-independent assistant, and deterministic scenario/invariant contracts without
-  changing the engine or storing credentials/transcripts in tournament files.
+- E9 is implemented through pure printable reports, read-only WESPA player validation, and
+  preflighted `.TOU` export; schema v5 adds validation metadata. Remaining future work is
+  remote WESPA submission once an accepted API exists, hosted/web front end,
+  multi-user/server auth, streaming/local-model quality, and document retrieval; these
+  reuse the same application/proposal, provider-independent assistant, and deterministic
+  scenario/invariant contracts without changing the engine or storing credentials/
+  transcripts in tournament files.

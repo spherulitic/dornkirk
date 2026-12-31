@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from enum import StrEnum
 
 from dornkirk.domain.errors import (
@@ -97,6 +98,52 @@ class RulesetRef:
         object.__setattr__(self, "version", _clean_text(self.version, "ruleset version"))
 
 
+class WespaValidationStatus(StrEnum):
+    """Whether a player's WESPA identity has been checked or explicitly waived."""
+
+    UNVERIFIED = "unverified"
+    VERIFIED = "verified"
+    CONFIRMED_NEW = "confirmed_new"
+
+
+@dataclass(frozen=True, slots=True)
+class WespaValidation:
+    """Durable result of checking a player against the WESPA player directory."""
+
+    status: WespaValidationStatus = WespaValidationStatus.UNVERIFIED
+    source_url: str | None = None
+    retrieved_at: datetime | None = None
+    snapshot_digest: str | None = None
+
+    def __post_init__(self) -> None:
+        metadata = (self.source_url, self.retrieved_at, self.snapshot_digest)
+        if self.status is WespaValidationStatus.VERIFIED:
+            if any(value is None for value in metadata):
+                raise InvalidValueError(
+                    "wespa_validation",
+                    "verified players require source_url, retrieved_at, and snapshot_digest",
+                )
+            assert self.source_url is not None
+            assert self.retrieved_at is not None
+            assert self.snapshot_digest is not None
+            object.__setattr__(self, "source_url", _clean_text(self.source_url, "wespa source_url"))
+            if self.retrieved_at.tzinfo is None or self.retrieved_at.utcoffset() is None:
+                raise InvalidValueError("wespa retrieved_at", "must be timezone-aware")
+            digest = self.snapshot_digest.strip().lower()
+            if len(digest) != 64 or any(
+                character not in "0123456789abcdef" for character in digest
+            ):
+                raise InvalidValueError(
+                    "wespa snapshot_digest", "must be 64 hexadecimal characters"
+                )
+            object.__setattr__(self, "snapshot_digest", digest)
+        elif any(value is not None for value in metadata):
+            raise InvalidValueError(
+                "wespa_validation",
+                "unverified or confirmed-new players cannot carry WESPA snapshot metadata",
+            )
+
+
 @dataclass(frozen=True, slots=True)
 class PlayerDetails:
     """Editable roster information for a player."""
@@ -105,12 +152,22 @@ class PlayerDetails:
     wespa_id: str | None = None
     rating: int | None = None
     country: str | None = None
+    wespa_validation: WespaValidation = WespaValidation()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "name", _clean_text(self.name, "name"))
         object.__setattr__(self, "wespa_id", _clean_optional_text(self.wespa_id, "wespa_id"))
         object.__setattr__(self, "rating", _clean_rating(self.rating))
         object.__setattr__(self, "country", _clean_optional_text(self.country, "country"))
+        if not isinstance(self.wespa_validation, WespaValidation):
+            raise InvalidValueError("wespa_validation", "must be a WespaValidation")
+        if self.wespa_validation.status is WespaValidationStatus.VERIFIED and self.wespa_id is None:
+            raise InvalidValueError("wespa_id", "is required for a verified WESPA player")
+        if (
+            self.wespa_validation.status is WespaValidationStatus.CONFIRMED_NEW
+            and self.wespa_id is not None
+        ):
+            raise InvalidValueError("wespa_id", "must be empty for a confirmed-new player")
 
 
 @dataclass(frozen=True, slots=True)

@@ -144,7 +144,12 @@ and a single SQLite tournament file, a client can:
   per-seed directories, `batch.json`, `batch_report.html`, continued execution after
   failures, and reproducible structured failure locations;
 - drive all of this headlessly with `python -m dornkirk.cli` (`prepare`, `run`/`simulate`,
-  `batch`) using only the standard library and installed package code.
+  `batch`, `reports`, `wespa-search`, `wespa-verify`, `wespa-confirm-new`, `export-tou`)
+  using only the standard library and installed package code;
+- generate deterministic printable pairings, standings, and scorecards from an official
+  tournament snapshot; validate players against the public WESPA player API with durable
+  source/time/digest provenance; and export preflighted WESPA `.TOU` files for email
+  submission (no API upload).
 
 Remaining limitations:
 
@@ -163,24 +168,27 @@ Remaining limitations:
   refuses roster/as-of/seed/provenance drift mid-block; manual bye reassignment or other
   direct draft edits clear provenance; the pairing trace is persisted in audit details
   JSON (not a new schema table); schedule `as_of_round` metadata uses the existing
-  `pairing_schedule.options_json` `$dornkirk_schedule_policy` wrapper with schema v4
-  unchanged/no migration; Swiss score groups use points in half-point units; QOTH pairs an
+  `pairing_schedule.options_json` `$dornkirk_schedule_policy` wrapper (carried forward
+  into schema v5); Swiss score groups use points in half-point units; QOTH pairs an
   even two-player tail after full blocks; and ranking strategies require an explicit
   integer seed at runtime (the application applies the documented as-of default, round 1
   → round 0, and plan simulation derives/reuses block seeds when no fixed plan seed is
   given).
-- Reports/print-quality output and interchange (E9, reference-dependent) are not
-  implemented; simulation
-  inspection HTML exists as an artifact, not a final report/interchange suite. The optional
-  Textual TUI shell (E8.1-E8.3) is implemented: open/create, structured browsing, fast
-  score entry/correction/no-show, conversation pane over E7 `AssistantSession` with
-  grounded structured artifacts, pending proposal/group review/confirm/reject without a
-  model call, external artifact opening, and offline/provider-unavailable operation. E7.1-
-  E7.4 are implemented: sequential groups, registry-derived tools with bounded results/JSON
-  decoding, the grounded `AssistantSession` turn loop with scripted or provider-supplied
-  models, and the stdlib BYOK OpenAI-compatible/DeepSeek adapter plus offline/live
-  evaluation harness. Confirmation/execution remains external via the shared
-  `ProposalClient`; the assistant never confirms or executes its own work.
+- WESPA interchange/reporting (E9) is implemented locally: deterministic printable HTML
+  reports; read-only WESPA player lookup with cached validation provenance; explicit
+  confirmed-new/unrated handling; and preflighted `.TOU` export. WESPA does not currently
+  accept API submissions, so Dornkirk produces files for email and does not upload or
+  record remote receipt. Simulation inspection HTML remains a test-lab artifact, not a
+  final report. The optional Textual TUI shell (E8.1-E8.3) is implemented: open/create,
+  structured browsing, fast score entry/correction/no-show, conversation pane over E7
+  `AssistantSession` with grounded structured artifacts, pending proposal/group
+  review/confirm/reject without a model call, external artifact opening, and
+  offline/provider-unavailable operation. E7.1-E7.4 are implemented: sequential groups,
+  registry-derived tools with bounded results/JSON decoding, the grounded
+  `AssistantSession` turn loop with scripted or provider-supplied models, and the stdlib
+  BYOK OpenAI-compatible/DeepSeek adapter plus offline/live evaluation harness.
+  Confirmation/execution remains external via the shared `ProposalClient`; the assistant
+  never confirms or executes its own work.
 - Assistant hosted-provider support is non-streaming only and does not claim offline/local
   model quality or availability; no retrieval over manuals/documents, web front end,
   multi-user/server auth, streaming responses, hosted artifact service, or autonomous
@@ -429,9 +437,63 @@ model never confirms its proposals; external operator confirmation still uses th
 Generated `*.db` tournament files and artifact output directories (`artifacts/`,
 `.dornkirk/`) are ignored and must not be committed.
 
+## WESPA interchange and reporting (E9)
+
+### Deterministic reports
+
+`dornkirk.reporting` is a pure presentation package: immutable report models and
+self-contained HTML renderers with inline CSS, escaping, deterministic ordering, and print
+rules. `dornkirk.application.reporting.build_report_bundle(tournament)` builds the view
+models from one immutable tournament snapshot and official rules-profile standings;
+renderers never recalculate standings. `write_tournament_reports(tournament, output)`
+writes `index.html`, `pairings.html`, `standings.html`, and `scorecards.html`.
+`python -m dornkirk.cli reports DATABASE --output DIR` does this read-only for a real
+SQLite file and refuses a non-empty target directory. Pairing sheets cover every division,
+round, board, first-player orientation, bye/forfeit, and current result; standings show
+official rank, points, spread, W/D/L, byes, forfeits, and games; scorecards show each
+player's rounds, opponents, results, scores, rating/country/WESPA id/validation status.
+Reports write no database state and need no network or LLM.
+
+### WESPA player validation
+
+`dornkirk.wespa` provides the read-only `WespaApiClient` over the public WESPA directory
+(`/players.php?search=...` for candidate search, `/v2/player/{id}` for exact lookup),
+returning immutable `WespaPlayerRecord` values (`player_id`, canonical name, country,
+rating, source URL) with a deterministic SHA-256 snapshot digest. Network access is
+injectable; errors are typed; no credentials or write endpoints are used. Search sorts
+candidates but never chooses one. `python -m dornkirk.cli wespa-search NAME` prints
+candidates.
+
+Player details carry a durable `WespaValidation` with three states: `unverified`,
+`verified` (requires WESPA id plus source URL, timezone-aware retrieval time, and digest),
+and `confirmed_new` (explicit operator confirmation that no WESPA record exists; requires
+empty WESPA id). Import via `service.apply_wespa_player_record(player_id, record, context,
+retrieved_at)` / `wespa-verify` replaces canonical name/country/rating/id during setup;
+`service.mark_player_new_unrated(player_id, context)` / `wespa-confirm-new` records the
+explicit new-player decision. Both are registered mutations with audited validation
+metadata. Schema version 5 adds player validation columns and consistency triggers;
+opening a v4 file migrates transactionally. `.TOU` export requires every player to be
+verified or confirmed new.
+
+### `.TOU` submission files
+
+`dornkirk.wespa.build_tou_export(tournament, event_date=...)` preflights and renders one
+`<DIVISION>.TOU` per division without writing; `write_tou_export(bundle, directory)` writes
+only after all divisions pass. The file uses `*Mdd.mm.yyyy Tournament`, `*DIVISION`, the
+padded `0` line, player rows, and `*** END OF FILE ***`. Rows are round-indexed and every
+player has one cell per submitted round. Actual games encode the opponent number with a
+leading `+` when that player had first turn and score plus `2000` for a win or `1000` for
+a draw; byes encode own number and `2000 + recorded bye spread`; forfeits encode own number
+and literal `0000`. A withdrawn player's missing rounds are padded with own number and
+`0000`, preserving earlier results. Make-up games fill their original round's cell
+regardless of when entered. Preflight rejects unverified players, non-completed rounds,
+unresolved active players, duplicate/colliding division labels, and missing players or
+rounds; no partial files are written. `python -m dornkirk.cli export-tou DATABASE --date
+DD.MM.YYYY --output DIR` is the headless path. WESPA submission remains email only.
+
 ## Headless usage
 
-Tournament files are SQLite databases with a `.db` extension and schema version 4.
+Tournament files are SQLite databases with a `.db` extension and schema version 5.
 Creation refuses to overwrite an existing file. This example uses `wespa 0.1`, pairs a
 draft round through `pair_round` with one manual board, records a result, and reads
 standings:
@@ -575,7 +637,7 @@ version, canonical plan JSON, its SHA-256 digest, immutable plan-local player-ke
 `PlayerId` mapping, and immutable division-key to `DivisionId` mapping. Live schedule
 defaults are stored as `DivisionPairingSchedule`/`RoundPairingPolicy` value objects per
 division and round, including optional explicit `as_of_round` metadata. Storage keeps
-schema version 4: policies with as-of metadata are encoded in the existing
+schema version 5: policies with as-of metadata remain encoded in the existing
 `pairing_schedule.options_json` column under a canonical wrapper, while policies without
 as-of metadata keep the historical plain options-object representation. Schedules are
 per-division/per-round defaults, not enforcement rules:
@@ -886,7 +948,7 @@ retrieval/listing/preview (`get_group`, `list_groups`, `preview_group`, `get_gro
 group/item IDs. Single-proposal `ProposalClient` behavior remains unchanged.
 
 No additional schema migration is needed for E6 proposals or E7.1 groups: plan persistence
-uses schema version 4, and proposal/group identity still lives in the existing audit
+uses schema version 5, and proposal/group identity still lives in the existing audit
 details column.
 
 ### Assistant tool catalog and bounded results (E7.2)
@@ -1011,7 +1073,7 @@ Runnable examples:
   [examples/e5_scenario.toml](../examples/e5_scenario.toml) are runnable E5 plan/scenario
   files demonstrating Quartile block rounds, Swiss as-of round 2, KOTH/QOTH with fixed
   seeds, explicit as-of metadata, effective-plan export, and the `prepare`/`run` CLI path
-  (including `$dornkirk_schedule_policy` storage under schema version 4).
+  (including `$dornkirk_schedule_policy` storage wrapper carried forward into schema version 5).
 
 ```sh
 uv run python examples/headless_setup.py /tmp/dornkirk-setup.db

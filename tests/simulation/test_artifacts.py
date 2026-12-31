@@ -207,7 +207,7 @@ def test_run_and_artifact_generation_contains_required_evidence(tmp_path: Path) 
         "seed_derivation": 1,
         "simulation_prng": 1,
         "simulation_runner": 1,
-        "tournament_schema": 4,
+        "tournament_schema": 5,
     }
     assert document["ruleset"] == {"identifier": "wespa", "version": "0.1"}
     assert document["plan"]["digest"] == plan_digest(plan)

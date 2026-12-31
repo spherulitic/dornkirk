@@ -448,6 +448,98 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=5,
+        name="WESPA player validation provenance",
+        statements=(
+            """
+            ALTER TABLE players
+                ADD COLUMN wespa_validation_status TEXT NOT NULL DEFAULT 'unverified'
+                    CHECK (wespa_validation_status IN ('unverified', 'verified', 'confirmed_new'))
+            """,
+            """
+            ALTER TABLE players
+                ADD COLUMN wespa_source_url TEXT
+                    CHECK (wespa_source_url IS NULL OR length(trim(wespa_source_url)) > 0)
+            """,
+            """
+            ALTER TABLE players
+                ADD COLUMN wespa_retrieved_at TEXT
+                    CHECK (wespa_retrieved_at IS NULL OR length(trim(wespa_retrieved_at)) > 0)
+            """,
+            """
+            ALTER TABLE players
+                ADD COLUMN wespa_snapshot_digest TEXT
+                    CHECK (
+                        wespa_snapshot_digest IS NULL
+                        OR (
+                            length(wespa_snapshot_digest) = 64
+                            AND wespa_snapshot_digest NOT GLOB '*[^0-9a-f]*'
+                        )
+                    )
+            """,
+            """
+            CREATE TRIGGER players_wespa_validation_consistent_insert
+            BEFORE INSERT ON players
+            WHEN (
+                (
+                    NEW.wespa_validation_status = 'verified'
+                    AND (
+                        NEW.wespa_id IS NULL
+                        OR NEW.wespa_source_url IS NULL
+                        OR NEW.wespa_retrieved_at IS NULL
+                        OR NEW.wespa_snapshot_digest IS NULL
+                    )
+                )
+                OR (
+                    NEW.wespa_validation_status IN ('unverified', 'confirmed_new')
+                    AND (
+                        NEW.wespa_source_url IS NOT NULL
+                        OR NEW.wespa_retrieved_at IS NOT NULL
+                        OR NEW.wespa_snapshot_digest IS NOT NULL
+                    )
+                )
+                OR (
+                    NEW.wespa_validation_status = 'confirmed_new'
+                    AND NEW.wespa_id IS NOT NULL
+                )
+            )
+            BEGIN
+                SELECT RAISE(ABORT, 'inconsistent WESPA player validation metadata');
+            END
+            """,
+            """
+            CREATE TRIGGER players_wespa_validation_consistent_update
+            BEFORE UPDATE ON players
+            WHEN (
+                (
+                    NEW.wespa_validation_status = 'verified'
+                    AND (
+                        NEW.wespa_id IS NULL
+                        OR NEW.wespa_source_url IS NULL
+                        OR NEW.wespa_retrieved_at IS NULL
+                        OR NEW.wespa_snapshot_digest IS NULL
+                    )
+                )
+                OR (
+                    NEW.wespa_validation_status IN ('unverified', 'confirmed_new')
+                    AND (
+                        NEW.wespa_source_url IS NOT NULL
+                        OR NEW.wespa_retrieved_at IS NOT NULL
+                        OR NEW.wespa_snapshot_digest IS NOT NULL
+                    )
+                )
+                OR (
+                    NEW.wespa_validation_status = 'confirmed_new'
+                    AND NEW.wespa_id IS NOT NULL
+                )
+            )
+            BEGIN
+                SELECT RAISE(ABORT, 'inconsistent WESPA player validation metadata');
+            END
+            """,
+        ),
+    ),
 )
 
 
