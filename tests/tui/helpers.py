@@ -159,6 +159,49 @@ def create_main_fixture(path: Path) -> None:
         # Novice deliberately has zero rounds.
 
 
+def create_fast_score_fixture(path: Path) -> None:
+    """Create an in-progress tournament with one started round of three open boards."""
+
+    with SqliteTournamentRepository.create_file(path) as repository:
+        service = TournamentService(repository)
+        tournament = service.create_tournament(
+            name="Fast Score Open",
+            ruleset=RulesetRef("wespa", "0.1"),
+            planned_rounds=2,
+            context=FIXTURE_CONTEXT,
+        )
+        tournament = service.add_division("Open", context=FIXTURE_CONTEXT)
+        division = _division(tournament, "Open")
+        for index, name in enumerate(
+            ("Alice", "Bob", "Cara", "Dan", "Eve", "Frank"),
+            start=1,
+        ):
+            tournament = service.add_player(
+                division.id,
+                PlayerDetails(name, wespa_id=f"W{index}", rating=1800 - index * 10),
+                context=FIXTURE_CONTEXT,
+            )
+        tournament = service.start_tournament(context=FIXTURE_CONTEXT)
+        alice = _player(tournament, "Open", "Alice").id
+        bob = _player(tournament, "Open", "Bob").id
+        cara = _player(tournament, "Open", "Cara").id
+        dan = _player(tournament, "Open", "Dan").id
+        eve = _player(tournament, "Open", "Eve").id
+        frank = _player(tournament, "Open", "Frank").id
+        service.create_round(division.id, context=FIXTURE_CONTEXT)
+        service.set_draft_round(
+            division.id,
+            1,
+            (
+                Board(1, (alice, bob), first_player_id=alice),
+                Board(2, (cara, dan), first_player_id=cara),
+                Board(3, (eve, frank), first_player_id=eve),
+            ),
+            context=FIXTURE_CONTEXT,
+        )
+        service.start_round(division.id, 1, context=FIXTURE_CONTEXT)
+
+
 def create_zero_round_fixture(path: Path) -> None:
     """Create a setup-stage tournament with one division/player and zero rounds."""
 

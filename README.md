@@ -108,10 +108,15 @@ and a single SQLite tournament file, a client can:
   zero because the model cannot confirm);
 - launch the optional Textual TUI shell (`dornkirk[tui]`, `python -m dornkirk.tui`) to
   open an existing tournament `.db`, create a basic tournament through public application
-  APIs, and browse keyboard-first Roster, Pairings, Results, and Standings views by
-  division and round with direct engine values, explicit refresh/help/quit, empty/draft/
-  zero-round/multi-division handling, a disconnected assistant placeholder, and an
-  optional `--artifacts` path hint. Textual is installed only through the optional `tui`
+  APIs, browse keyboard-first Roster, Pairings, Results, and Standings views by division
+  and round with direct engine values, and use the fast score-entry flow (`e`/`s`) for
+  record/correct/no-show/spread-correction results that commit immediately for routine
+  `NONE` operations through the shared human-attributed `ProposalClient`; review pending
+  assistant/human single proposals and E7.1 groups (`v`) with faithful resolved/change
+  previews, per-item group results/failures, explicit confirm/reject, stale/offline
+  behavior, and no extra model call. Explicit refresh/help/quit, empty/draft/zero-round/
+  multi-division handling, a disconnected assistant placeholder, and an optional
+  `--artifacts` path hint remain. Textual is installed only through the optional `tui`
   extra (and dev dependency group), never imported by engine/application/simulation/
   assistant/cli modules, and widgets/panes never access SQLite or assistant SDKs;
 - close, copy, and reopen the SQLite tournament file without losing tournament state,
@@ -135,13 +140,13 @@ Remaining limitations:
   before pairing; Dornkirk never re-pairs automatically after withdrawals, corrections,
   repairs, or other event-day changes.
 - Reports/print-quality output and interchange (E9) are not implemented. The optional
-  Textual TUI shell (E8.1) implements structured browsing/open/create only; E8.2 (fast
-  score entry and proposal/group confirmation) and E8.3 (conversation pane integration,
-  artifact/browser opening, final acceptance) remain future work. E7.1-E7.4 are
-  implemented: sequential groups, registry-derived tools with bounded results/JSON
-  decoding, the grounded `AssistantSession` turn loop with scripted or provider-supplied
-  models, and the stdlib BYOK OpenAI-compatible/DeepSeek adapter plus offline/live
-  evaluation harness. Confirmation/execution remains external via the shared
+  Textual TUI shell (E8.1-E8.2) implements structured browsing/open/create plus fast score
+  entry/correction/no-show and pending proposal/group review/confirm/reject; E8.3
+  (conversation pane integration, artifact/browser opening, final acceptance) remains
+  future work. E7.1-E7.4 are implemented: sequential groups, registry-derived tools with
+  bounded results/JSON decoding, the grounded `AssistantSession` turn loop with scripted
+  or provider-supplied models, and the stdlib BYOK OpenAI-compatible/DeepSeek adapter plus
+  offline/live evaluation harness. Confirmation/execution remains external via the shared
   `ProposalClient`; the assistant never confirms or executes its own work.
 - Assistant hosted-provider support is non-streaming only and does not claim offline/local
   model quality or availability; no retrieval over manuals/documents, multi-user/server
@@ -223,7 +228,7 @@ uv run python -m dornkirk.cli batch examples/lab_plan.toml examples/lab_scenario
   --seeds 1-3 --output /tmp/dornkirk-e4/batch
 ```
 
-### Textual TUI shell (E8.1)
+### Textual TUI shell, fast score entry, and pending review (E8.1/E8.2)
 
 Textual is an optional dependency (`dornkirk[tui]`); core engine/application/storage/
 simulation/assistant/CLI code and tests work without it. Install the extra and launch the
@@ -249,6 +254,8 @@ current division, planned rounds, and current round status. Views and keys:
 | `1` / `2` / `3` / `4` | Roster / Pairings / Results / Standings |
 | `[` / `]` | Previous / next division |
 | `p` / `n` | Previous / next round |
+| `e` or `s` | Open score entry for the selected round (Pairings starts on the highlighted board) |
+| `v` | Open pending proposal/group review |
 | `r` | Refresh from the current service snapshot (reports updated/no changes) |
 | `?` or `h` | Help overlay (`Escape` or `?` closes) |
 | `o` | Close the open tournament and return to open/create |
@@ -275,11 +282,48 @@ current division, planned rounds, and current round status. Views and keys:
   Browsing and navigation are read-only (no state version or audit change); `r` refreshes
   after external/service changes. Selection/focus is preserved across refresh when
   possible.
-- **Assistant placeholder:** E8.1 includes a disconnected conversation stub and an
-  injectable `AssistantGateway` (`DisconnectedAssistant` by default) so structured views
-  work with no provider/SDK. `TournamentSession` is the UI-agnostic controller boundary
-  used by Textual panes; widgets never import/use SQLite directly or call assistant SDKs.
-  E8.2 adds score entry/proposal confirmation and E8.3 connects conversation/artifacts.
+- **Fast score entry (`e`/`s`):** opens a modal flow on the next unresolved board
+  (or the highlighted Pairings board) without requiring conversation/assistant. Score
+  fields accept draws (`0-0`) and negative scores; `Enter` submits and advances to the
+  next unresolved board while keeping the flow open, `Tab` moves between fields,
+  `F2`/`F3` (or `PgUp`/`PgDn`) change board, `Ctrl+N` toggles no-show/bye-forfeit entry
+  (absent player `1`/`2` plus optional bye/forfeit spreads), `Ctrl+G` returns to game or
+  correction entry, and `Esc` closes back to structured views. Resolved game boards open
+  in correction mode with current scores prefilled; recorded bye/forfeit boards let you
+  correct spreads. Routine game/no-show/correction operations are `ConfirmationPolicy.NONE`
+  and execute immediately through the shared `ProposalClient` with human attribution
+  (`tui-director` / `Tournament Director`, `ChangeSource.HUMAN`), appending `proposal_id`
+  and refreshing session/shell state/version/views. Inline validation/domain errors keep
+  the inputs and screen context and never partially write state/version/audit history.
+  Non-`NONE` direct operations are not auto-approved: they surface a clear message and
+  leave the proposal pending for the explicit review flow.
+- **Pending proposals/groups (`v`):** lists pending single proposals and E7.1 sequential
+  groups created via the shared `ProposalClient` (including assistant-attributed work);
+  executed/rejected items are removed. The preview shows operation/description, actor and
+  source (`human`/`assistant`/`automated`), confirmation policy, base/target state
+  versions, resolved division/round/board/player/score/spread details, arguments, planned
+  change details, group item statuses/resolved details, and structured failures/
+  clarifications/diagnostics including stale reasons. `c` (or Confirm button) explicitly
+  confirms the selected item: `NONE` executes directly, `CONFIRM` passes an approving
+  handler to `ProposalClient`, and groups execute accepted items in order with per-item
+  executed/already-executed/stale/failed results and planning-failure details; partial
+  success is reported accurately. `x` (Reject) dismisses the proposal/group with no state,
+  version, or audit change. Stale single/group confirmation attempts return/show clear
+  stale results and apply nothing; rejected items are removed only from the TUI pending
+  view. Assistant-created confirmations retain assistant actor/source and
+  `proposal_id`/`group_id` audit metadata; no model/provider call is made, so pending
+  review continues to work with `DisconnectedAssistant`/provider unavailable. `r`
+  refreshes the snapshot and pending list, and shell views/status/version update after
+  confirmations. `TournamentSession` exposes testable controller methods
+  (`record_score`, `correct_score`, `record_no_show`, `correct_no_show_spread`,
+  `score_entry_view`, `next_unresolved_board`, `pending_reviews`,
+  `confirm_pending_proposal`/`reject_pending_proposal`,
+  `confirm_pending_group`/`reject_pending_group`) without Textual.
+- **Assistant placeholder:** E8.1/E8.2 include a disconnected conversation stub and an
+  injectable `AssistantGateway` (`DisconnectedAssistant` by default) so structured views,
+  score entry, and pending confirmation work with no provider/SDK. `TournamentSession` is
+  the UI-agnostic controller boundary used by Textual panes; widgets never import/use
+  SQLite directly or call assistant SDKs. E8.3 connects conversation and artifacts.
 
 Run the deterministic assistant evaluation corpus (offline, scripted providers, no API key
 or network) and print the structured JSON summary:

@@ -1,4 +1,4 @@
-"""Textual shell and structured tournament views for E8.1.
+"""Textual shell, structured views, score entry, and pending review for E8.2.
 
 All panes and widgets talk only to :class:`dornkirk.tui.session.TournamentSession`;
 they never open SQLite, run SQL, or call assistant/provider SDKs. Textual is an
@@ -21,7 +21,12 @@ from textual.widgets import Button, DataTable, Footer, Header, Input, Static, Te
 from dornkirk.tui.session import (
     VIEW_NAMES,
     DisconnectedAssistant,
+    PendingActionOutcome,
+    PendingFailureReview,
+    PendingReviewItem,
+    PendingReviewKind,
     PlayerEntry,
+    ScoreBoard,
     SessionError,
     TournamentSession,
     parse_player_lines,
@@ -44,6 +49,29 @@ Navigation
   o        Close this tournament and open/create another
   q        Quit
 
+Score entry (e or s)
+  e or s   Open score entry for the selected round (from Pairings, starts
+           on the highlighted board; otherwise the next unresolved board)
+  F2 / F3  Previous / next board inside score entry (also PgUp / PgDn)
+  Enter    Submit scores and advance to the next unresolved board
+  Tab      Move between score fields
+  Ctrl+N   No-show / bye-forfeit entry for the current unresolved board
+  Ctrl+G   Return to game score / correction entry
+  Esc      Close score entry and return to structured views
+  Resolved game boards open in correction mode with current scores prefilled;
+  recorded bye/forfeit boards let you correct the spreads. Routine score
+  entries execute immediately with human attribution; errors stay inline
+  without changing state.
+
+Pending proposals/groups (v)
+  v        Review pending assistant/human proposals and sequential groups
+  c        Confirm selected proposal/group (per-item group results shown)
+  x        Reject/dismiss selected proposal/group (no state/audit change)
+  r        Refresh pending reviews and current snapshot
+  Esc      Close pending review and return to structured views
+  No model call or provider connection is needed; stale items show clear
+  errors and apply nothing.
+
 Create/open notes
   Open an existing tournament .db path from the launcher (any valid
   tournament database, including simulation runner output).
@@ -54,9 +82,9 @@ Create/open notes
   Escape or ? closes this help.
 
 Assistant
-  The conversation pane is a disconnected placeholder in E8.1.
-  Structured browsing and refreshing work without an assistant/provider;
-  E8.2/E8.3 will connect score entry, proposals, and conversation.
+  The conversation pane remains a disconnected placeholder until E8.3.
+  Structured browsing, refreshing, fast score entry, and pending proposal/
+  group review all work without an assistant/provider.
 """
 
 
@@ -104,7 +132,7 @@ class DornkirkTuiApp(App[None]):
     .splash-title { text-style: bold; height: auto; }
     .splash-subtitle { color: $text-muted; height: auto; }
     #help-dialog {
-        width: 78;
+        width: 88;
         height: auto;
         padding: 1 2;
         border: solid $primary;
@@ -112,6 +140,27 @@ class DornkirkTuiApp(App[None]):
     }
     #help-title { text-style: bold; height: auto; }
     #help-text { height: auto; }
+    #score-screen, #pending-screen {
+        padding: 1 2;
+        background: $surface;
+    }
+    #score-title, #pending-title { text-style: bold; height: auto; }
+    #score-context, #score-board, #score-current, #score-message,
+    #pending-subtitle, #pending-empty, #pending-result {
+        height: auto;
+        margin-top: 1;
+    }
+    #score-message, #pending-result { color: $warning; }
+    #score-game-fields, #score-noshow-fields { height: auto; }
+    #noshow-spread-row { height: auto; }
+    #pending-list { height: 8; margin-top: 1; }
+    #pending-preview-scroll {
+        height: 1fr;
+        margin-top: 1;
+        border: solid $primary;
+        padding: 0 1;
+    }
+    #pending-preview { height: auto; }
     """
 
     TITLE = "Dornkirk TUI"
@@ -171,9 +220,21 @@ class DornkirkTuiApp(App[None]):
         )
 
     def _root(self) -> DornkirkRootScreen:
-        root = self.screen
-        assert isinstance(root, DornkirkRootScreen)
-        return root
+        for screen in reversed(self.screen_stack):
+            if isinstance(screen, DornkirkRootScreen):
+                return screen
+        raise RuntimeError("Dornkirk root screen is not mounted")
+
+    def refresh_shell(self) -> None:
+        """Re-render the shell behind any modal screen from the current session."""
+
+        if not self.session.is_open:
+            return
+        try:
+            shell = self._root().query_one(ShellPane)
+        except Exception:
+            return
+        shell.refresh_from_session()
 
     def try_open(self, path: str) -> str | None:
         """Open a path from a pane; returns an error message on failure."""
@@ -445,6 +506,697 @@ class HelpScreen(ModalScreen[None]):
         self.dismiss(None)
 
 
+class ScoreEntryScreen(ModalScreen[None]):
+    """Keyboard-first fast score entry/correction/no-show flow over the controller."""
+
+    BINDINGS: ClassVar[list[BindingEntry]] = [
+        Binding("escape", "close_screen", "Close", priority=True),
+        Binding("f2", "previous_board", "Prev board", priority=True),
+        Binding("f3", "next_board", "Next board", priority=True),
+        Binding("pageup", "previous_board", "Prev board", show=False, priority=True),
+        Binding("pagedown", "next_board", "Next board", show=False, priority=True),
+        Binding("ctrl+n", "toggle_no_show", "No-show", priority=True),
+        Binding("ctrl+g", "game_mode", "Game mode", priority=True),
+    ]
+
+    def __init__(self, *, initial_board: int | None = None) -> None:
+        super().__init__()
+        self._initial_board = initial_board
+        self._board_number: int | None = None
+        self._mode = "unavailable"
+        self._no_show_mode = False
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="score-screen"):
+            yield Static("Score entry", id="score-title", markup=False)
+            yield Static("", id="score-context", markup=False)
+            yield Static("", id="score-board", markup=False)
+            yield Static("", id="score-current", markup=False)
+            with Vertical(id="score-form"):
+                with Vertical(id="score-game-fields"):
+                    yield Static("", id="score-label-1", classes="field-label", markup=False)
+                    yield Input(id="score-input-1")
+                    yield Static("", id="score-label-2", classes="field-label", markup=False)
+                    yield Input(id="score-input-2")
+                with Vertical(id="score-noshow-fields"):
+                    yield Static(
+                        "",
+                        id="noshow-absent-label",
+                        classes="field-label",
+                        markup=False,
+                    )
+                    yield Input(id="noshow-absent-input", placeholder="1 or 2")
+                    with Horizontal(id="noshow-spread-row"):
+                        with Vertical(classes="field-column"):
+                            yield Static(
+                                "Optional bye spread (blank = default)",
+                                id="noshow-bye-label",
+                                classes="field-label",
+                                markup=False,
+                            )
+                            yield Input(id="noshow-bye-input", placeholder="default")
+                        with Vertical(classes="field-column"):
+                            yield Static(
+                                "Optional forfeit spread (blank = default)",
+                                id="noshow-forfeit-label",
+                                classes="field-label",
+                                markup=False,
+                            )
+                            yield Input(id="noshow-forfeit-input", placeholder="default")
+                yield Static("", id="score-message", classes="message", markup=False)
+                with Horizontal(classes="button-row"):
+                    yield Button("Submit (Enter)", id="score-submit-button", variant="primary")
+                    yield Button("No-show (Ctrl+N)", id="score-noshow-button")
+                    yield Button("Cancel / Close (Esc)", id="score-cancel-button")
+            yield Static(
+                "Keys: Enter submit/commit and advance | Tab next field | "
+                "F2/F3 board | Ctrl+N no-show | Ctrl+G game/correction | Esc close",
+                id="score-hint",
+                markup=False,
+            )
+
+    def on_mount(self) -> None:
+        session = _tui_app(self).session
+        view = session.score_entry_view()
+        board_numbers = {board.board_number for board in view.boards}
+        if self._initial_board is not None and self._initial_board in board_numbers:
+            self._board_number = self._initial_board
+        else:
+            self._board_number = session.next_unresolved_board()
+        if self._board_number is None and view.boards:
+            self._board_number = view.boards[0].board_number
+        self._render_board(focus=True)
+        if view.message and self._board_number is not None:
+            self.show_message(view.message)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        if event.button.id == "score-submit-button":
+            self.submit()
+        elif event.button.id == "score-noshow-button":
+            self.toggle_no_show()
+        elif event.button.id == "score-cancel-button":
+            self.action_close_screen()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        self.submit()
+
+    def _current_board(self) -> ScoreBoard | None:
+        if self._board_number is None:
+            return None
+        return _tui_app(self).session.score_board(self._board_number)
+
+    def _render_board(self, *, focus: bool) -> None:
+        session = _tui_app(self).session
+        view = session.score_entry_view()
+        division = view.division_name or "-"
+        if view.round_number is None:
+            title_context = f"Division: {division} | no round selected"
+        else:
+            title_context = (
+                f"Division: {division} | Round {view.round_number} "
+                f"({view.round_status}) | {view.progress}"
+            )
+        self.query_one("#score-context", Static).update(title_context)
+        board = self._current_board()
+        game_fields = self.query_one("#score-game-fields", Vertical)
+        no_show_fields = self.query_one("#score-noshow-fields", Vertical)
+        if board is None:
+            self._mode = "unavailable"
+            self.query_one("#score-board", Static).update(
+                view.message or "No boards available for score entry."
+            )
+            self.query_one("#score-current", Static).update("")
+            game_fields.display = False
+            no_show_fields.display = False
+            return
+        self.query_one("#score-board", Static).update(
+            f"Board {board.board_number}: {board.player_1_label} vs "
+            f"{board.player_2_label} [{board.status}]  (F2 / F3 change board)"
+        )
+        current = f"Current outcome: {board.outcome_text}"
+        if board.is_unresolved:
+            current += " — unresolved"
+        elif board.is_game:
+            current += " — correction replaces the recorded scores"
+        elif board.is_bye_forfeit:
+            current += " — spread correction"
+        self.query_one("#score-current", Static).update(current)
+
+        if self._no_show_mode and board.can_record_no_show:
+            self._mode = "no_show"
+            self.query_one("#noshow-absent-label", Static).update(
+                f"Absent player (enter 1 = {board.player_1_label} or 2 = {board.player_2_label})"
+            )
+            game_fields.display = False
+            no_show_fields.display = True
+            self.query_one("#noshow-absent-input", Input).value = ""
+            self.query_one("#noshow-bye-input", Input).value = ""
+            self.query_one("#noshow-forfeit-input", Input).value = ""
+            if focus:
+                self.query_one("#noshow-absent-input", Input).focus()
+            return
+
+        self._no_show_mode = False
+        no_show_fields.display = False
+        game_fields.display = True
+        input_1 = self.query_one("#score-input-1", Input)
+        input_2 = self.query_one("#score-input-2", Input)
+        label_1 = self.query_one("#score-label-1", Static)
+        label_2 = self.query_one("#score-label-2", Static)
+        if board.is_game:
+            self._mode = "correct_game"
+            label_1.update(f"Correct score for {board.player_1_label}")
+            label_2.update(f"Correct score for {board.player_2_label}")
+            input_1.value = "" if board.score_1 is None else str(board.score_1)
+            input_2.value = "" if board.score_2 is None else str(board.score_2)
+        elif board.is_bye_forfeit:
+            self._mode = "spread"
+            bye_label = board.player_1_label
+            forfeit_label = board.player_2_label
+            if board.bye_player_id == board.player_2_id:
+                bye_label = board.player_2_label
+                forfeit_label = board.player_1_label
+            label_1.update(f"Correct bye spread for {bye_label}")
+            label_2.update(f"Correct forfeit spread for {forfeit_label}")
+            input_1.value = "" if board.bye_spread is None else str(board.bye_spread)
+            input_2.value = "" if board.forfeit_spread is None else str(board.forfeit_spread)
+        else:
+            self._mode = "game"
+            label_1.update(f"{board.player_1_label} score")
+            label_2.update(f"{board.player_2_label} score")
+            input_1.value = ""
+            input_2.value = ""
+        if focus:
+            input_1.focus()
+
+    def show_message(self, message: str) -> None:
+        self.query_one("#score-message", Static).update(message)
+
+    @staticmethod
+    def _parse_score(raw: str, label: str) -> int:
+        text = raw.strip()
+        if not text:
+            raise ValueError(f"{label} is required.")
+        try:
+            return int(text)
+        except ValueError:
+            raise ValueError(f"{label} must be an integer.") from None
+
+    @staticmethod
+    def _parse_optional_spread(raw: str, label: str) -> int | None:
+        text = raw.strip()
+        if not text:
+            return None
+        try:
+            return int(text)
+        except ValueError:
+            raise ValueError(f"{label} must be an integer when provided.") from None
+
+    @staticmethod
+    def _parse_absent(board: ScoreBoard, raw: str) -> str:
+        text = raw.strip()
+        if text == "1":
+            return str(board.player_1_id)
+        if text == "2":
+            return str(board.player_2_id)
+        raise ValueError(
+            f"Absent player must be 1 ({board.player_1_label}) or 2 ({board.player_2_label})."
+        )
+
+    def submit(self) -> None:
+        session = _tui_app(self).session
+        board = self._current_board()
+        if board is None:
+            self.show_message("No board selected for score entry.")
+            return
+        try:
+            if self._mode == "game":
+                score_1 = self._parse_score(
+                    self.query_one("#score-input-1", Input).value,
+                    f"{board.player_1_label} score",
+                )
+                score_2 = self._parse_score(
+                    self.query_one("#score-input-2", Input).value,
+                    f"{board.player_2_label} score",
+                )
+                result = session.record_score(board.board_number, score_1, score_2)
+                self._handle_success(result.message, board, advance=True)
+            elif self._mode == "correct_game":
+                score_1 = self._parse_score(
+                    self.query_one("#score-input-1", Input).value,
+                    f"Correct {board.player_1_label} score",
+                )
+                score_2 = self._parse_score(
+                    self.query_one("#score-input-2", Input).value,
+                    f"Correct {board.player_2_label} score",
+                )
+                result = session.correct_score(board.board_number, score_1, score_2)
+                self._handle_success(result.message, board, advance=False)
+            elif self._mode == "spread":
+                bye_raw = self.query_one("#score-input-1", Input).value
+                forfeit_raw = self.query_one("#score-input-2", Input).value
+                bye_spread = self._parse_optional_spread(bye_raw, "Bye spread")
+                forfeit_spread = self._parse_optional_spread(forfeit_raw, "Forfeit spread")
+                if bye_spread is None and forfeit_spread is None:
+                    raise ValueError("Enter at least one bye or forfeit spread.")
+                result = session.correct_no_show_spread(
+                    board.board_number,
+                    bye_spread=bye_spread,
+                    forfeit_spread=forfeit_spread,
+                )
+                self._handle_success(result.message, board, advance=False)
+            elif self._mode == "no_show":
+                absent_id = self._parse_absent(
+                    board,
+                    self.query_one("#noshow-absent-input", Input).value,
+                )
+                bye_spread = self._parse_optional_spread(
+                    self.query_one("#noshow-bye-input", Input).value,
+                    "Bye spread",
+                )
+                forfeit_spread = self._parse_optional_spread(
+                    self.query_one("#noshow-forfeit-input", Input).value,
+                    "Forfeit spread",
+                )
+                result = session.record_no_show(
+                    board.board_number,
+                    board.player_1_id if absent_id == str(board.player_1_id) else board.player_2_id,
+                    bye_spread=bye_spread,
+                    forfeit_spread=forfeit_spread,
+                )
+                self._handle_success(result.message, board, advance=True)
+            else:
+                self.show_message("This board/round cannot be edited; press Esc to return.")
+        except (ValueError, SessionError) as exc:
+            self.show_message(str(exc))
+
+    def _handle_success(
+        self,
+        message: str,
+        board: ScoreBoard,
+        *,
+        advance: bool,
+    ) -> None:
+        app = _tui_app(self)
+        session = app.session
+        next_board = (
+            session.next_unresolved_board(after_board=board.board_number) if advance else None
+        )
+        self._no_show_mode = False
+        if next_board is not None:
+            self._board_number = next_board
+            self._render_board(focus=True)
+            self.show_message(f"{message} Next: board {next_board}.")
+        else:
+            self._board_number = board.board_number
+            self._render_board(focus=True)
+            if advance and session.next_unresolved_board() is None:
+                self.show_message(
+                    f"{message} All boards resolved; use F2/F3 to review/correct or Esc to return."
+                )
+            else:
+                self.show_message(message)
+        app.refresh_shell()
+
+    def _move_board(self, delta: int) -> None:
+        session = _tui_app(self).session
+        numbers = [board.board_number for board in session.score_entry_view().boards]
+        if not numbers:
+            self.show_message("No boards available in the selected round.")
+            return
+        current = self._board_number if self._board_number in numbers else numbers[0]
+        index = numbers.index(current)
+        target = numbers[(index + delta) % len(numbers)]
+        self._board_number = target
+        self._no_show_mode = False
+        self._render_board(focus=True)
+        self.show_message(f"Selected board {target}.")
+
+    def action_previous_board(self) -> None:
+        self._move_board(-1)
+
+    def action_next_board(self) -> None:
+        self._move_board(1)
+
+    def toggle_no_show(self) -> None:
+        board = self._current_board()
+        if board is None:
+            self.show_message("No board selected for no-show entry.")
+            return
+        if self._no_show_mode:
+            self._no_show_mode = False
+            self._render_board(focus=True)
+            self.show_message("Game score entry mode.")
+            return
+        if not board.can_record_no_show:
+            self.show_message(
+                "No-show entry is only available for an unresolved board in an in-progress round."
+            )
+            return
+        self._no_show_mode = True
+        self._render_board(focus=True)
+        self.show_message("No-show mode: enter absent player 1 or 2, optional spreads, then Enter.")
+
+    def action_toggle_no_show(self) -> None:
+        self.toggle_no_show()
+
+    def action_game_mode(self) -> None:
+        board = self._current_board()
+        if board is None:
+            return
+        self._no_show_mode = False
+        self._render_board(focus=True)
+        self.show_message("Game score / correction entry mode.")
+
+    def action_close_screen(self) -> None:
+        self.dismiss(None)
+
+
+def _review_state_text(review: PendingReviewItem) -> str:
+    if review.is_stale:
+        return "STALE"
+    if review.kind is PendingReviewKind.GROUP:
+        statuses = {item.status for item in review.items}
+        if "executed" in statuses and (statuses - {"executed"}):
+            return "partial"
+        if review.items and statuses == {"executed"}:
+            return "executed"
+        if not review.items:
+            return "failures only"
+    return "ready"
+
+
+def _format_failure_lines(
+    failure: PendingFailureReview,
+    prefix: str = "  ",
+) -> list[str]:
+    lines = [
+        f"{prefix}[{failure.index}] {failure.operation}: {failure.error_name} "
+        f"[{failure.category}] — {failure.message}"
+    ]
+    if failure.field is not None:
+        lines.append(f"{prefix}  field: {failure.field}")
+    if failure.context:
+        context_text = ", ".join(f"{key}={value}" for key, value in failure.context)
+        lines.append(f"{prefix}  context: {context_text}")
+    for diagnostic in failure.diagnostics:
+        lines.append(f"{prefix}  diagnostic: {diagnostic}")
+    if failure.arguments:
+        args_text = ", ".join(f"{key}={value}" for key, value in failure.arguments)
+        lines.append(f"{prefix}  arguments: {args_text}")
+    return lines
+
+
+def _format_review_preview(review: PendingReviewItem) -> str:
+    identifier = review.group_id or review.proposal_id or review.review_id
+    operations = ", ".join(dict.fromkeys(review.operations)) or review.operation
+    base = (
+        "empty repository" if review.base_state_version is None else f"v{review.base_state_version}"
+    )
+    target = "none" if review.target_state_version is None else f"v{review.target_state_version}"
+    lines = [
+        f"Pending {review.kind.value}: {identifier}",
+        f"Operation(s): {operations}",
+        f"Description: {review.description}",
+        f"Actor: {review.actor_name} [{review.actor_id}] | Source: {review.source}",
+        f"Policy: {review.confirmation_policy}",
+        f"State: {_review_state_text(review)} | Base: {base} -> Target: {target}",
+    ]
+    if review.base_tournament_id is not None:
+        lines.append(f"Base tournament: {review.base_tournament_id}")
+    if review.stale_reason is not None:
+        lines.append(f"Stale reason: {review.stale_reason}")
+    lines.append("Resolved details:")
+    if review.resolved:
+        lines.extend(f"  {line}" for line in review.resolved)
+    else:
+        lines.append("  (none)")
+    lines.append("Arguments:")
+    if review.arguments:
+        lines.extend(f"  {key}: {value}" for key, value in review.arguments)
+    else:
+        lines.append("  (none)")
+    lines.append("Change details:")
+    if review.change_details:
+        lines.extend(f"  {key}: {value}" for key, value in review.change_details)
+    else:
+        lines.append("  (none)")
+    if review.kind is PendingReviewKind.GROUP:
+        lines.append("")
+        lines.append(f"Group items ({len(review.items)} accepted):")
+        if not review.items:
+            lines.append("  (none)")
+        for item in review.items:
+            item_base = (
+                "empty repository"
+                if item.base_state_version is None
+                else f"v{item.base_state_version}"
+            )
+            lines.append(f"  [{item.index}] {item.proposal_id} {item.operation} — {item.status}")
+            lines.append(
+                f"      Actor: {item.actor_name} [{item.actor_id}] | "
+                f"Source: {item.source} | Policy: {item.confirmation_policy}"
+            )
+            lines.append(
+                f"      Versions: {item_base} -> v{item.target_state_version} | "
+                f"Stale: {'yes' if item.is_stale else 'no'}"
+            )
+            lines.append(f"      {item.status_message}")
+            lines.append(f"      Description: {item.description}")
+            for line in item.resolved:
+                lines.append(f"      {line}")
+            if item.change_details:
+                changes = "; ".join(f"{key}={value}" for key, value in item.change_details)
+                lines.append(f"      Change details: {changes}")
+        if review.failures:
+            lines.append("")
+            lines.append(f"Failures / clarifications ({len(review.failures)}):")
+            for failure in review.failures:
+                lines.extend(_format_failure_lines(failure))
+    return "\n".join(lines)
+
+
+def _format_outcome_text(outcome: PendingActionOutcome) -> str:
+    identifier = outcome.group_id or outcome.proposal_id or outcome.review_id
+    lines = [
+        f"{outcome.action.title()} {outcome.kind.value} {identifier}: "
+        f"[{outcome.status.value}] {outcome.message}"
+    ]
+    if outcome.items:
+        lines.append("Per-item results:")
+        for item in outcome.items:
+            lines.append(
+                f"  [{item.index}] {item.proposal_id} {item.operation}: "
+                f"{item.status} — {item.message}"
+            )
+    if outcome.failures:
+        lines.append(f"Failures / clarifications ({len(outcome.failures)}):")
+        for failure in outcome.failures:
+            lines.extend(_format_failure_lines(failure))
+    return "\n".join(lines)
+
+
+class PendingReviewScreen(ModalScreen[None]):
+    """Keyboard-first pending proposal/group review and confirmation pane."""
+
+    BINDINGS: ClassVar[list[BindingEntry]] = [
+        Binding("escape", "close_screen", "Close", priority=True),
+        Binding("c", "confirm_selected", "Confirm", priority=True),
+        Binding("x", "reject_selected", "Reject", priority=True),
+        Binding("r", "reload_pending", "Refresh", priority=True),
+    ]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._reviews: tuple[PendingReviewItem, ...] = ()
+        self._selected_index = 0
+        self.last_outcome: PendingActionOutcome | None = None
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="pending-screen"):
+            yield Static("Pending proposals / groups", id="pending-title", markup=False)
+            yield Static("", id="pending-subtitle", markup=False)
+            yield DataTable(id="pending-list")
+            yield Static("", id="pending-empty", markup=False)
+            with VerticalScroll(id="pending-preview-scroll"):
+                yield Static("", id="pending-preview", markup=False)
+            yield Static("", id="pending-result", markup=False)
+            with Horizontal(classes="button-row"):
+                yield Button("Confirm (c)", id="pending-confirm-button", variant="primary")
+                yield Button("Reject (x)", id="pending-reject-button")
+                yield Button("Refresh (r)", id="pending-refresh-button")
+                yield Button("Close (Esc)", id="pending-close-button")
+
+    def on_mount(self) -> None:
+        self._load_reviews(select_index=0)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        if event.button.id == "pending-confirm-button":
+            self.confirm_selected()
+        elif event.button.id == "pending-reject-button":
+            self.reject_selected()
+        elif event.button.id == "pending-refresh-button":
+            self.reload_pending()
+        elif event.button.id == "pending-close-button":
+            self.action_close_screen()
+
+    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        if event.data_table.id != "pending-list":
+            return
+        if 0 <= event.cursor_row < len(self._reviews):
+            self._selected_index = event.cursor_row
+            self._update_preview()
+
+    def _load_reviews(
+        self,
+        *,
+        select_index: int | None = None,
+        message: str | None = None,
+    ) -> None:
+        session = _tui_app(self).session
+        reviews = session.pending_reviews()
+        self._reviews = reviews
+        table = self.query_one("#pending-list", DataTable)
+        empty = self.query_one("#pending-empty", Static)
+        subtitle = self.query_one("#pending-subtitle", Static)
+        subtitle.update(
+            f"{len(reviews)} pending item(s) | assistant/provider not required | "
+            "no model call on confirm/reject"
+        )
+        table.clear(columns=True)
+        if reviews:
+            table.add_columns(
+                "Kind",
+                "ID",
+                "Operation(s)",
+                "Actor",
+                "Source",
+                "Policy",
+                "State",
+            )
+            for review in reviews:
+                identifier = review.group_id or review.proposal_id or review.review_id
+                operations = ", ".join(dict.fromkeys(review.operations)) or review.operation
+                table.add_row(
+                    review.kind.value,
+                    identifier,
+                    operations,
+                    review.actor_name,
+                    review.source,
+                    review.confirmation_policy,
+                    _review_state_text(review),
+                    key=review.review_id,
+                )
+            table.display = True
+            empty.update("")
+            empty.display = False
+            if select_index is None:
+                select_index = self._selected_index
+            index = min(max(select_index, 0), len(reviews) - 1)
+            self._selected_index = index
+            table.move_cursor(row=index, column=0, animate=False, scroll=False)
+        else:
+            table.display = False
+            empty.update(
+                "No pending proposals or groups. Assistant-created pending work "
+                "appears here for explicit confirm/reject."
+            )
+            empty.display = True
+            self._selected_index = 0
+        if message is not None:
+            self.query_one("#pending-result", Static).update(message)
+        self._update_preview()
+
+    def _selected_review(self) -> PendingReviewItem | None:
+        if not self._reviews:
+            return None
+        index = min(max(self._selected_index, 0), len(self._reviews) - 1)
+        return self._reviews[index]
+
+    def _update_preview(self) -> None:
+        preview = self.query_one("#pending-preview", Static)
+        review = self._selected_review()
+        if review is None:
+            preview.update("No pending review selected.")
+            return
+        preview.update(_format_review_preview(review))
+
+    def _after_outcome(self, outcome: PendingActionOutcome) -> None:
+        self.last_outcome = outcome
+        app = _tui_app(self)
+        app.refresh_shell()
+        self._load_reviews(
+            select_index=self._selected_index,
+            message=_format_outcome_text(outcome),
+        )
+
+    def confirm_selected(self) -> None:
+        review = self._selected_review()
+        if review is None:
+            self.query_one("#pending-result", Static).update(
+                "No pending proposal or group selected to confirm."
+            )
+            return
+        session = _tui_app(self).session
+        if review.kind is PendingReviewKind.PROPOSAL and review.proposal_id is not None:
+            outcome = session.confirm_pending_proposal(review.proposal_id)
+        elif review.kind is PendingReviewKind.GROUP and review.group_id is not None:
+            outcome = session.confirm_pending_group(review.group_id)
+        else:
+            self.query_one("#pending-result", Static).update(
+                "Selected pending review has no confirmable identity."
+            )
+            return
+        self._after_outcome(outcome)
+
+    def reject_selected(self) -> None:
+        review = self._selected_review()
+        if review is None:
+            self.query_one("#pending-result", Static).update(
+                "No pending proposal or group selected to reject."
+            )
+            return
+        session = _tui_app(self).session
+        if review.kind is PendingReviewKind.PROPOSAL and review.proposal_id is not None:
+            outcome = session.reject_pending_proposal(review.proposal_id)
+        elif review.kind is PendingReviewKind.GROUP and review.group_id is not None:
+            outcome = session.reject_pending_group(review.group_id)
+        else:
+            self.query_one("#pending-result", Static).update(
+                "Selected pending review has no rejectable identity."
+            )
+            return
+        self._after_outcome(outcome)
+
+    def reload_pending(self) -> None:
+        session = _tui_app(self).session
+        try:
+            refresh_result = session.refresh()
+        except SessionError as exc:
+            self.query_one("#pending-result", Static).update(f"Refresh failed: {exc}")
+            return
+        _tui_app(self).refresh_shell()
+        self._load_reviews(
+            select_index=self._selected_index,
+            message=refresh_result.message,
+        )
+
+    def action_confirm_selected(self) -> None:
+        self.confirm_selected()
+
+    def action_reject_selected(self) -> None:
+        self.reject_selected()
+
+    def action_reload_pending(self) -> None:
+        self.reload_pending()
+
+    def action_close_screen(self) -> None:
+        self.dismiss(None)
+
+
 class ShellPane(Vertical):
     """Main structured tournament browser pane."""
 
@@ -465,7 +1217,7 @@ class ShellPane(Vertical):
                 yield Static(id="assistant-pane", markup=False)
                 yield Input(
                     disabled=True,
-                    placeholder="Assistant unavailable (E8.2/E8.3)",
+                    placeholder="Assistant unavailable (conversation arrives in E8.3)",
                     id="assistant-input",
                 )
                 yield Static(id="status-area", markup=False)
@@ -712,6 +1464,36 @@ class ShellPane(Vertical):
             view.message,
         )
 
+    def selected_board_number(self) -> int | None:
+        """Return the highlighted board number when the Pairings table is active."""
+
+        if self._view != "pairings":
+            return None
+        table = self.query_one("#data-table", DataTable)
+        if not table.row_count:
+            return None
+        row = table.get_row_at(table.cursor_row)
+        if not row:
+            return None
+        try:
+            return int(str(row[0]))
+        except ValueError:
+            return None
+
+    def refresh_from_session(self, *, status: str | None = None) -> None:
+        """Re-render shell/views from the current controller snapshot."""
+
+        app = _tui_app(self)
+        if not app.session.is_open:
+            return
+        message = app.session.status_note if status is None else status
+        self._render_shell(status=message)
+
+    def show_status(self, message: str) -> None:
+        """Display a user-facing status message without changing views."""
+
+        self._set_status(message)
+
     def next_division(self) -> None:
         session = _tui_app(self).session
         if session.next_division():
@@ -766,6 +1548,9 @@ class DornkirkRootScreen(Screen[None]):
         Binding("2", "show_view('pairings')", "Pairings"),
         Binding("3", "show_view('results')", "Results"),
         Binding("4", "show_view('standings')", "Standings"),
+        Binding("e", "score_entry", "Scores"),
+        Binding("s", "score_entry", "Scores", show=False),
+        Binding("v", "pending_reviews", "Pending"),
         Binding("[", "previous_division", "Prev division"),
         Binding("]", "next_division", "Next division"),
         Binding("p", "previous_round", "Prev round"),
@@ -861,6 +1646,39 @@ class DornkirkRootScreen(Screen[None]):
         if self._mode == "shell":
             self.query_one(ShellPane).refresh_data()
 
+    def action_score_entry(self) -> None:
+        if self._mode != "shell":
+            return
+        app = self._tui_app()
+        shell = self.query_one(ShellPane)
+        try:
+            view = app.session.score_entry_view()
+        except SessionError as exc:
+            shell.show_status(str(exc))
+            return
+        if view.round_number is None:
+            shell.show_status(view.message or "No round selected for score entry.")
+            return
+        initial_board = shell.selected_board_number()
+
+        def _closed(_: None) -> None:
+            if app.session.is_open:
+                shell.refresh_from_session()
+
+        app.push_screen(ScoreEntryScreen(initial_board=initial_board), callback=_closed)
+
+    def action_pending_reviews(self) -> None:
+        if self._mode != "shell":
+            return
+        app = self._tui_app()
+        shell = self.query_one(ShellPane)
+
+        def _closed(_: None) -> None:
+            if app.session.is_open:
+                shell.refresh_from_session()
+
+        app.push_screen(PendingReviewScreen(), callback=_closed)
+
     def action_help(self) -> None:
         if self._mode == "shell":
             self._tui_app().push_screen(HelpScreen())
@@ -919,6 +1737,8 @@ __all__ = [
     "DornkirkTuiApp",
     "HelpScreen",
     "OpenPane",
+    "PendingReviewScreen",
+    "ScoreEntryScreen",
     "ShellPane",
     "run_tui",
 ]

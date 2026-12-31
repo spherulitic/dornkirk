@@ -975,6 +975,19 @@ class ProposalClient:
 
     preview_proposal = preview
 
+    def get_proposal_execution(self, proposal_id: str) -> ProposalExecutionResult | None:
+        """Return the recorded execution for a stored proposal, or ``None`` if pending.
+
+        Read-only session query: no writes, audit entries, version changes, or clock
+        reads. Unknown proposal IDs still raise :class:`UnknownProposalError`.
+        """
+        self.get_proposal(proposal_id)
+        return self._executions.get(proposal_id)
+
+    def is_proposal_executed(self, proposal_id: str) -> bool:
+        """Whether a stored proposal already has a recorded execution outcome."""
+        return self.get_proposal_execution(proposal_id) is not None
+
     def query(self, operation: str, arguments: object) -> QueryResult:
         """Dispatch a registered query without side effects."""
         return self._dispatcher.query(operation, arguments)
@@ -1222,6 +1235,28 @@ class ProposalClient:
         return self.get_group(group_id).preview
 
     preview_proposal_group = preview_group
+
+    def get_group_item_executions(
+        self,
+        group_id: str,
+    ) -> tuple[ProposalGroupItemExecutionResult, ...]:
+        """Return recorded successful item executions for a stored group in item order.
+
+        Read-only session inspection used by UIs to render partial group progress.
+        Stale/failed items are not recorded as completed and therefore remain absent
+        from this tuple; unknown IDs raise :class:`UnknownProposalGroupError`.
+        """
+        group = self.get_group(group_id)
+        recorded = self._group_item_executions.get(group_id, {})
+        return tuple(recorded[item.index] for item in group.items if item.index in recorded)
+
+    def is_group_executed(self, group_id: str) -> bool:
+        """Whether every accepted item (or the empty group marker) has completed."""
+        group = self.get_group(group_id)
+        if not group.items:
+            return group_id in self._group_empty_executed
+        recorded = self._group_item_executions.get(group_id, {})
+        return all(item.index in recorded for item in group.items)
 
     def get_group_item(
         self,
