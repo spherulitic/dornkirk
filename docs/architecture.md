@@ -24,7 +24,7 @@ behavior.
 | Area | Status | Responsibility |
 |---|---|---|
 | `domain` | Implemented | Immutable tournament, division, player, round, board, and outcome models; typed identifiers, errors, roster and lifecycle rules, derived round status, event-day rules, repairs, conversions, withdrawals/re-entry, and completion/reopen. No I/O. |
-| `application` | Implemented | Per-tournament setup, round, pairing, result, correction, and event-day operations and queries; attribution and audit records; clock/ID protocols; repository contract with an in-memory implementation. Uses `rules` to answer standings queries and `pairing` to project, validate, and persist draft pairings. |
+| `application` | Implemented | Per-tournament setup, round, pairing, result, correction, and event-day operations and queries; attribution and audit records; clock/ID protocols; repository contract with an in-memory implementation; operation/query registry, deterministic schemas, confirmation policy metadata, and human-reference resolution helpers. Uses `rules` to answer standings queries and `pairing` to project, validate, and persist draft pairings. |
 | `rules` | Implemented | Pure, versioned scoring profiles and derived division standings. Imports only `domain`; no I/O. Currently registers `wespa 0.1`. |
 | `storage` | Implemented | One-file SQLite repository at schema version 3, transactional migrations, audit persistence, constraint enforcement, and optimistic version checks. |
 | `pairing` | Implemented | Self-contained pure pairing contracts, shared validation, canonical request serialization, and baseline manual, seeded-random, and round-robin strategies. Imports only the standard library and its own package. |
@@ -157,8 +157,9 @@ starting rounds, recording results/corrections/repairs, withdrawals/reinstatemen
 tournament lifecycle operations preserve it. The process is deterministic and reproducible
 for a given snapshot, strategy, options, and seed.
 
-E6 will add previewing, stored proposals, confirmation policy, and schemas generated for
-LLM tools and other clients on top of these operations.
+E6.1 adds the typed operation/query registry, deterministic input/result schemas,
+confirmation-policy metadata, and reference-resolution helpers on top of these operations.
+E6.2 and E6.3 will add previewing and stored proposals for LLM tools and other clients.
 
 ## Tournament and round lifecycle
 
