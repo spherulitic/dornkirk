@@ -651,9 +651,9 @@ def test_app_opens_simulation_artifact_database_and_optional_artifact_hint(
             context = _text(with_hint, "#context-bar")
             assert "Dornkirk Example Lab" in context
             assert "status: completed" in context
-            assert "Artifacts hint:" in context
+            assert "Artifacts:" in context
             assert str(artifacts.output_directory) in context
-            assert "(browser/opening arrives in E8.3)" in context
+            assert "press b to open externally" in context
             await _press(pilot, "4")
             assert _rows(with_hint)
             await _press(pilot, "]")
@@ -664,7 +664,7 @@ def test_app_opens_simulation_artifact_database_and_optional_artifact_hint(
         without_hint = DornkirkTuiApp(startup_path=database_path)
         async with without_hint.run_test() as pilot:
             await pilot.pause()
-            assert "Artifacts hint:" not in _text(without_hint, "#context-bar")
+            assert "Artifacts: not configured" in _text(without_hint, "#context-bar")
 
     asyncio.run(scenario())
 

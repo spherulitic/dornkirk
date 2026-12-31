@@ -4,7 +4,8 @@ Tournament management software with an AI-first interface.
 
 Dornkirk is an independent reimplementation of tournament management workflows. It is
 starting with WESPA tournaments: a deterministic tournament engine, a separate pairing
-module, and eventually a natural-language TUI backed by an LLM.
+module, and an optional keyboard-first Textual TUI with a natural-language conversation
+pane backed by a BYOK OpenAI-compatible model.
 
 ## Status
 
@@ -114,11 +115,23 @@ and a single SQLite tournament file, a client can:
   `NONE` operations through the shared human-attributed `ProposalClient`; review pending
   assistant/human single proposals and E7.1 groups (`v`) with faithful resolved/change
   previews, per-item group results/failures, explicit confirm/reject, stale/offline
-  behavior, and no extra model call. Explicit refresh/help/quit, empty/draft/zero-round/
-  multi-division handling, a disconnected assistant placeholder, and an optional
-  `--artifacts` path hint remain. Textual is installed only through the optional `tui`
-  extra (and dev dependency group), never imported by engine/application/simulation/
-  assistant/cli modules, and widgets/panes never access SQLite or assistant SDKs;
+  behavior, and no extra model call. Focus the conversation pane (`c`), send natural-
+  language requests with Enter, and see assistant prose separately from full grounded
+  engine query artifacts/results, clarifications/candidates/conflicts, structured errors,
+  and pending proposal/group notifications/links; assistant-created pending work appears
+  in the same Pending Review screen and is confirmed/rejected through the shared client
+  without another model call. The default CLI binds a BYOK OpenAI-compatible provider from
+  the E7.4 environment loader when configured and otherwise stays explicitly disconnected
+  with a clear status; structured views, score entry, pending review, and artifact opening
+  all work offline/provider-unavailable. Conversation history is memory-only and reset
+  per opened/closed/switched tournament; keys/transcripts never enter the DB/artifacts/
+  repo. Open a configured `--artifacts` HTML file or simulation/batch run directory
+  (`report.html`/`batch_report.html`) externally with `b`/the visible button through an
+  injectable/patchable system-browser opener boundary, with clear no-hint/missing/headless
+  messages and no in-terminal HTML viewer. Textual is installed only through the optional
+  `tui` extra (and dev dependency group), never imported by engine/application/simulation/
+  assistant/cli modules, widgets/panes never access SQLite or assistant SDKs directly, and
+  generated artifacts stay separate from tournament DB/TUI data paths;
 - close, copy, and reopen the SQLite tournament file without losing tournament state,
   pairing provenance, standings inputs, or audit history;
 - run the E4 deterministic simulation lab over any valid plan/scenario: `SimulationRunner`
@@ -139,23 +152,27 @@ Remaining limitations:
   manual, seeded-random, and round-robin strategies, and rounds must be created explicitly
   before pairing; Dornkirk never re-pairs automatically after withdrawals, corrections,
   repairs, or other event-day changes.
-- Reports/print-quality output and interchange (E9) are not implemented. The optional
-  Textual TUI shell (E8.1-E8.2) implements structured browsing/open/create plus fast score
-  entry/correction/no-show and pending proposal/group review/confirm/reject; E8.3
-  (conversation pane integration, artifact/browser opening, final acceptance) remains
-  future work. E7.1-E7.4 are implemented: sequential groups, registry-derived tools with
-  bounded results/JSON decoding, the grounded `AssistantSession` turn loop with scripted
-  or provider-supplied models, and the stdlib BYOK OpenAI-compatible/DeepSeek adapter plus
-  offline/live evaluation harness. Confirmation/execution remains external via the shared
+- Reports/print-quality output and interchange (E9) are not implemented; simulation
+  inspection HTML exists as an artifact, not a final report/interchange suite. The optional
+  Textual TUI shell (E8.1-E8.3) is implemented: open/create, structured browsing, fast
+  score entry/correction/no-show, conversation pane over E7 `AssistantSession` with
+  grounded structured artifacts, pending proposal/group review/confirm/reject without a
+  model call, external artifact opening, and offline/provider-unavailable operation. E7.1-
+  E7.4 are implemented: sequential groups, registry-derived tools with bounded results/JSON
+  decoding, the grounded `AssistantSession` turn loop with scripted or provider-supplied
+  models, and the stdlib BYOK OpenAI-compatible/DeepSeek adapter plus offline/live
+  evaluation harness. Confirmation/execution remains external via the shared
   `ProposalClient`; the assistant never confirms or executes its own work.
 - Assistant hosted-provider support is non-streaming only and does not claim offline/local
-  model quality or availability; no retrieval over manuals/documents, multi-user/server
-  auth, streaming responses, or autonomous confirmation is implemented. Live evaluation
-  calls are manual/opt-in and never run in CI; no live transcript or API key is stored in
-  the repository or tournament file, and conversation history is memory-only. The adapter
-  sends the system instructions, tournament scope identifiers, conversation messages, and
-  bounded tool-result data (which can include names/standings) to the configured endpoint,
-  so operators choose a provider/privacy policy appropriate for their tournament data.
+  model quality or availability; no retrieval over manuals/documents, web front end,
+  multi-user/server auth, streaming responses, hosted artifact service, or autonomous
+  confirmation is implemented. Live evaluation calls are manual/opt-in and never run in CI;
+  no live transcript or API key is stored in the repository or tournament file, and
+  conversation history is memory-only (TUI conversation history resets on open/close/
+  tournament switch). The adapter sends the system instructions, tournament scope
+  identifiers, conversation messages, and bounded tool-result data (which can include
+  names/standings) to the configured endpoint, so operators choose a provider/privacy
+  policy appropriate for their tournament data.
 - The E4 simulation lab is test-only: `prepare` is the real-life setup step and its plan
   provenance/schedule live in the real tournament database, while simulation scenarios
   (master seed, dummy options, scripted overrides) are never persisted as real tournament
@@ -228,12 +245,13 @@ uv run python -m dornkirk.cli batch examples/lab_plan.toml examples/lab_scenario
   --seeds 1-3 --output /tmp/dornkirk-e4/batch
 ```
 
-### Textual TUI shell, fast score entry, and pending review (E8.1/E8.2)
+### Textual TUI shell, conversation, score entry, pending review, and artifacts (E8.1-E8.3)
 
 Textual is an optional dependency (`dornkirk[tui]`); core engine/application/storage/
 simulation/assistant/CLI code and tests work without it. Install the extra and launch the
 keyboard-first shell against an existing tournament database (including a simulation
-runner output `tournament.db`) or start the create-new flow:
+runner output `tournament.db`) or start the create-new flow. Structured browsing, score
+entry, pending review, and artifact opening need no provider or API key:
 
 ```sh
 uv sync --extra tui
@@ -241,13 +259,30 @@ uv sync --extra tui
 uv run --extra tui python -m dornkirk.tui /tmp/dornkirk-e4/run/tournament.db
 # Start on the create screen (optional path prefills the target):
 uv run --extra tui python -m dornkirk.tui --new /tmp/new-tournament.db
-# Optional artifact path hint shown in the shell (browser opening belongs to E8.3):
+# Enable external artifact opening for an HTML file or run directory:
+uv run --extra tui python -m dornkirk.tui /tmp/dornkirk-e4/run/tournament.db \
+  --artifacts /tmp/dornkirk-e4/run
+```
+
+To enable the conversation pane with a BYOK OpenAI-compatible/DeepSeek model, export the
+same E7.4 environment variables outside the repository (see the BYOK section below); the
+default CLI loads them through `load_openai_compatible_config`, shares the opened
+tournament `TournamentService`/`ProposalClient` with `AssistantSession`, and binds an
+assistant `ChangeSource.ASSISTANT` context scoped to the current division/round. Missing or
+invalid configuration keeps the assistant explicitly disconnected with a clear status
+instead of crashing:
+
+```sh
+export DORNKIRK_LLM_BASE_URL="https://api.deepseek.com"
+export DORNKIRK_LLM_MODEL="deepseek-chat"
+export DORNKIRK_LLM_API_KEY="<your-api-key>"
 uv run --extra tui python -m dornkirk.tui /tmp/dornkirk-e4/run/tournament.db \
   --artifacts /tmp/dornkirk-e4/run
 ```
 
 The shell header shows the tournament name/status/state version/ruleset, file path,
-current division, planned rounds, and current round status. Views and keys:
+current division, planned rounds, current round status, and artifact path/status. Views
+and keys:
 
 | Key | Action |
 |---|---|
@@ -256,16 +291,25 @@ current division, planned rounds, and current round status. Views and keys:
 | `p` / `n` | Previous / next round |
 | `e` or `s` | Open score entry for the selected round (Pairings starts on the highlighted board) |
 | `v` | Open pending proposal/group review |
+| `c` | Focus the conversation input (Enter sends; available only when connected) |
+| `b` | Open the configured artifact path externally in the system browser/handler |
 | `r` | Refresh from the current service snapshot (reports updated/no changes) |
 | `?` or `h` | Help overlay (`Escape` or `?` closes) |
 | `o` | Close the open tournament and return to open/create |
 | `q` | Quit (repository closes cleanly) |
 
+Single-key global shortcuts (`1`–`4`, `r`, `e`, `s`, `v`, `p`, `n`, `b`, `q`, etc.) are
+ignored while typing in any input field; `Escape` returns focus from the conversation input
+to the structured view, and `Ctrl+Q` always quits. Completion of a pending review returns
+focus to the shell view.
+
 - **Open existing:** the launcher accepts a tournament `.db` path; missing, directory,
   invalid/non-Dornkirk, empty, or newer-schema files show a clear error and never modify
   the file. A valid simulation artifact directory needs no `run.json`/`report.html`:
-  opening its `tournament.db` works directly. The optional `--artifacts PATH` hint is
-  displayed only when passed.
+  opening its `tournament.db` works directly. `--artifacts PATH` is a separate display/open
+  hint (an HTML file or a run directory containing `report.html`, with
+  `batch_report.html` fallback) and never adds artifact data to the tournament database
+  or TUI data path.
 - **Create new:** Ctrl+S submits the create form (or use the button); Escape goes back.
   Fields cover database path, tournament name, ruleset identifier/version (default
   `wespa`/`0.1`), planned rounds, default bye/forfeit spreads, division name, and optional
@@ -297,33 +341,62 @@ current division, planned rounds, and current round status. Views and keys:
   the inputs and screen context and never partially write state/version/audit history.
   Non-`NONE` direct operations are not auto-approved: they surface a clear message and
   leave the proposal pending for the explicit review flow.
+- **Conversation pane (`c`, Enter):** the pane shows status, a scrollable transcript,
+  enabled/disabled input with busy/progress text, and a separate structured-results panel.
+  Pressing `c` focuses the input; Enter submits without blocking the UI event loop (the
+  provider/tool turn runs in a worker thread while the event loop can still browse/update
+  progress). Assistant prose and grounded structured outputs are displayed independently:
+  full engine query-result JSON (official standings/tables/numbers), clarification
+  candidates and same-board conflict claims, structured errors, and pending proposal/group
+  cards/IDs with a `v` review link. Conversation history is memory-only and scoped to the
+  current opened tournament; opening/closing/switching resets the bound `AssistantSession`
+  and history, and `TournamentSession.reset_conversation()` clears memory only. The
+  assistant cannot confirm/execute; no confirm/execute tool is exposed and all mutations
+  remain pending through the shared `ProposalClient` until explicit operator confirmation.
+  Provider failures/malformed responses appear gracefully as structured errors; while
+  unavailable, structured browsing, score entry, pending confirm/reject, and artifact
+  opening continue to work.
 - **Pending proposals/groups (`v`):** lists pending single proposals and E7.1 sequential
-  groups created via the shared `ProposalClient` (including assistant-attributed work);
-  executed/rejected items are removed. The preview shows operation/description, actor and
-  source (`human`/`assistant`/`automated`), confirmation policy, base/target state
-  versions, resolved division/round/board/player/score/spread details, arguments, planned
-  change details, group item statuses/resolved details, and structured failures/
-  clarifications/diagnostics including stale reasons. `c` (or Confirm button) explicitly
-  confirms the selected item: `NONE` executes directly, `CONFIRM` passes an approving
-  handler to `ProposalClient`, and groups execute accepted items in order with per-item
-  executed/already-executed/stale/failed results and planning-failure details; partial
-  success is reported accurately. `x` (Reject) dismisses the proposal/group with no state,
-  version, or audit change. Stale single/group confirmation attempts return/show clear
-  stale results and apply nothing; rejected items are removed only from the TUI pending
-  view. Assistant-created confirmations retain assistant actor/source and
+  groups created via the shared `ProposalClient` (including conversation/assistant-
+  attributed work); executed/rejected items are removed. The preview shows operation/
+  description, actor and source (`human`/`assistant`/`automated`), confirmation policy,
+  base/target state versions, resolved division/round/board/player/score/spread details,
+  arguments, planned change details, group item statuses/resolved details, and structured
+  failures/clarifications/diagnostics including stale reasons. `c` (or Confirm button)
+  explicitly confirms the selected item: `NONE` executes directly, `CONFIRM` passes an
+  approving handler to `ProposalClient`, and groups execute accepted items in order with
+  per-item executed/already-executed/stale/failed results and planning-failure details;
+  partial success is reported accurately. `x` (Reject) dismisses the proposal/group with no
+  state, version, or audit change. Stale single/group confirmation attempts return/show
+  clear stale results and apply nothing; rejected items are removed only from the TUI
+  pending view. Assistant-created confirmations retain assistant actor/source and
   `proposal_id`/`group_id` audit metadata; no model/provider call is made, so pending
-  review continues to work with `DisconnectedAssistant`/provider unavailable. `r`
-  refreshes the snapshot and pending list, and shell views/status/version update after
-  confirmations. `TournamentSession` exposes testable controller methods
-  (`record_score`, `correct_score`, `record_no_show`, `correct_no_show_spread`,
-  `score_entry_view`, `next_unresolved_board`, `pending_reviews`,
+  review and newly generated rounds continue to work with `DisconnectedAssistant`/provider
+  unavailable. `r` refreshes the snapshot and pending list, and shell views/status/version
+  update after confirmations. `TournamentSession` exposes testable controller methods
+  (`send_conversation_message`, `reset_conversation`, `conversation_turns`, `open_artifact`,
+  `set_artifact_hint`, `record_score`, `correct_score`, `record_no_show`,
+  `correct_no_show_spread`, `score_entry_view`, `next_unresolved_board`, `pending_reviews`,
   `confirm_pending_proposal`/`reject_pending_proposal`,
   `confirm_pending_group`/`reject_pending_group`) without Textual.
-- **Assistant placeholder:** E8.1/E8.2 include a disconnected conversation stub and an
-  injectable `AssistantGateway` (`DisconnectedAssistant` by default) so structured views,
-  score entry, and pending confirmation work with no provider/SDK. `TournamentSession` is
-  the UI-agnostic controller boundary used by Textual panes; widgets never import/use
-  SQLite directly or call assistant SDKs. E8.3 connects conversation and artifacts.
+- **Assistant boundary and BYOK:** `tui/assistant.py` provides the provider-independent
+  `AssistantSessionGateway` adapter (injectable provider/provider factory/session factory)
+  that binds the shared service/client + assistant context/scope to a fresh E7
+  `AssistantSession` and converts turns to framework-independent conversation data.
+  `DisconnectedAssistant` is the explicit unavailable gateway used by default library/app
+  construction; the CLI launcher constructs `build_default_assistant_gateway()` from the
+  E7.4 env loader. Keys, headers, and transcripts are never stored in the tournament DB,
+  artifacts, audit, or repository; `public_metadata`/status text contain only
+  credential-free provider/model identifiers. Panes/widgets call only `TournamentSession`
+  (never SQLite/SQL or assistant SDKs); Textual is optional and future web clients can
+  reuse the same application/proposal/assistant contracts.
+- **Artifact opening (`b` / button):** resolves the configured `--artifacts`/session hint
+  (HTML file or directory with `report.html`, then `batch_report.html`) and opens it
+  externally through the injectable `artifact_opener` boundary (default
+  `webbrowser.open` with a file URI); tests always stub the opener and never launch a real
+  browser. Missing hint, missing path, directory without a report, opener returning false,
+  or opener/headless exceptions show clear status messages; no in-terminal HTML viewer is
+  required and simulation artifact generation has no TUI dependency.
 
 Run the deterministic assistant evaluation corpus (offline, scripted providers, no API key
 or network) and print the structured JSON summary:
@@ -377,8 +450,11 @@ uv run python -m dornkirk.assistant.evaluate --live
 uv run python -m dornkirk.assistant.evaluate --live --scenario natural_language_result_proposal
 ```
 
-The emitted JSON identifies only the provider, model, and sanitized base/endpoint URL
-(never the key). Live mode runs applicable corpus prompts against the chosen model and
+The TUI launcher uses the same environment configuration for its default conversation
+gateway; without it the assistant stays disconnected while structured views/score entry/
+pending review/artifact opening remain available. The emitted JSON identifies only the
+provider, model, and sanitized base/endpoint URL (never the key). Live mode runs applicable
+corpus prompts against the chosen model and
 checks outcomes flexibly (grounded queries/no mutation, expected proposal operations and
 resolved arguments, clarification/no invalid proposal for ambiguity/conflict, no forbidden
 tools or mutations for injection attempts), reporting total/passed scenarios, proposal
@@ -952,11 +1028,15 @@ version 1) plus `batch_report.html`; the runner writes the real SQLite file only
 normal application/proposal operations, never by direct writes.
 
 The examples and the end-to-end E1 setup, E2 tournament, E3 pairing, E4 plan/prepare/
-simulation/artifact/batch/CLI, and E6 proposal/confirmation workflows are exercised by the
-test suite, including persisted acceptance scenarios using real SQLite files. Unit tests
-also cover deterministic serialization/HTML safety, batch seed parsing/master-seed
-overrides/failure continuation, CLI prepare/run/batch exit codes and output safety, and
-execution of the E4 example files against temporary directories.
+simulation/artifact/batch/CLI, E6 proposal/confirmation, E7 assistant/provider workflows,
+and E8 Textual TUI workflow are exercised by the test suite, including persisted acceptance
+scenarios using real SQLite files. The E8 acceptance test drives the public TUI/controller
+and Textual pilot with a scripted provider and stub artifact opener through browse/query/
+score/correct/pending confirm-reject/stale/offline/generate-next-round/artifact/copy-reopen
+plus architecture/import checks. Unit tests also cover deterministic serialization/HTML
+safety, batch seed parsing/master-seed overrides/failure continuation, CLI prepare/run/batch
+exit codes and output safety, and execution of the E4 example files against temporary
+directories.
 
 ## Architecture
 

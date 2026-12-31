@@ -14,11 +14,21 @@ import sys
 from collections.abc import Sequence
 
 from dornkirk.tui.session import (
+    ASSISTANT_ACTOR,
+    ASSISTANT_CONTEXT,
     TUI_ACTOR,
     TUI_CONTEXT,
     VIEW_NAMES,
+    ArtifactOpenResult,
     AssistantGateway,
+    AssistantScope,
+    AssistantStatus,
     BoardRow,
+    ConversationClarificationView,
+    ConversationPendingNotification,
+    ConversationQueryArtifact,
+    ConversationTurn,
+    ConversationTurnError,
     DisconnectedAssistant,
     DivisionView,
     PairingView,
@@ -78,8 +88,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--artifacts",
         metavar="PATH",
         help=(
-            "optional artifact path hint to display in the shell "
-            "(artifact/browser opening belongs to E8.3)"
+            "optional report/artifact path (HTML file or simulation run directory) "
+            "to open externally with the system browser (b)"
         ),
     )
     return parser
@@ -110,13 +120,23 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 __all__ = [
+    "ASSISTANT_ACTOR",
+    "ASSISTANT_CONTEXT",
     "EXIT_ERROR",
     "EXIT_OK",
     "TUI_ACTOR",
     "TUI_CONTEXT",
     "VIEW_NAMES",
+    "ArtifactOpenResult",
     "AssistantGateway",
+    "AssistantScope",
+    "AssistantStatus",
     "BoardRow",
+    "ConversationClarificationView",
+    "ConversationPendingNotification",
+    "ConversationQueryArtifact",
+    "ConversationTurn",
+    "ConversationTurnError",
     "DisconnectedAssistant",
     "DivisionView",
     "PairingView",

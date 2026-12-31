@@ -16,11 +16,12 @@ for display and never recomputes tournament values.
 from __future__ import annotations
 
 import contextlib
+import webbrowser
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, TypeGuard
 
 from dornkirk.application import (
     Actor,
@@ -71,14 +72,16 @@ VIEW_NAMES: tuple[str, ...] = ("roster", "pairings", "results", "standings")
 
 TUI_ACTOR = Actor("tui-director", "Tournament Director")
 TUI_CONTEXT = RequestContext(TUI_ACTOR, ChangeSource.HUMAN)
+ASSISTANT_ACTOR = Actor("assistant", "Dornkirk Assistant")
+ASSISTANT_CONTEXT = RequestContext(ASSISTANT_ACTOR, ChangeSource.ASSISTANT)
 
 
 class SessionError(Exception):
     """A clear user-facing failure raised by the TUI session/controller."""
 
 
-class AssistantGateway(Protocol):
-    """Placeholder boundary for the future E8.2/E8.3 assistant integration."""
+class AssistantStatus(Protocol):
+    """Minimal assistant status boundary used for header/availability."""
 
     @property
     def available(self) -> bool: ...
@@ -87,8 +90,123 @@ class AssistantGateway(Protocol):
     def status_text(self) -> str: ...
 
 
+@dataclass(frozen=True, slots=True)
+class AssistantScope:
+    """Current tournament/division/round scope identifiers sent to the assistant."""
+
+    tournament_id: TournamentId | None = None
+    division_id: DivisionId | None = None
+    round_number: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationQueryArtifact:
+    """One grounded engine query result retained independently of model prose."""
+
+    tool_call_id: str
+    tool_name: str
+    operation: str
+    result_handle: str
+    result_json: str
+    full_json: str
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationClarificationView:
+    """Structured clarification/candidate/conflict data from one assistant turn."""
+
+    kind: str
+    message: str
+    reference_kind: str | None
+    query: str | None
+    full_json: str
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationPendingNotification:
+    """Pending proposal/group notification linking conversation to review."""
+
+    kind: str
+    identifier: str
+    operation: str
+    description: str
+    confirmation_policy: str
+    group_id: str | None = None
+    proposal_ids: tuple[str, ...] = ()
+    item_count: int = 0
+    failures: tuple[str, ...] = ()
+    detail_json: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationTurnError:
+    """One structured assistant/provider/tool error safe to display."""
+
+    category: str
+    name: str
+    message: str
+    operation: str | None = None
+    tool_name: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationTurn:
+    """Framework-independent complete result of one conversation turn."""
+
+    user_message: str
+    assistant_text: str | None
+    finish_reason: str | None
+    iterations: int
+    tool_call_count: int
+    query_artifacts: tuple[ConversationQueryArtifact, ...]
+    clarifications: tuple[ConversationClarificationView, ...]
+    pending_proposals: tuple[ConversationPendingNotification, ...]
+    pending_groups: tuple[ConversationPendingNotification, ...]
+    errors: tuple[ConversationTurnError, ...]
+    conflicts: tuple[str, ...]
+    ok: bool
+
+    @property
+    def pending_notifications(self) -> tuple[ConversationPendingNotification, ...]:
+        return self.pending_proposals + self.pending_groups
+
+    @property
+    def pending_count(self) -> int:
+        return len(self.pending_notifications)
+
+
+class AssistantGateway(AssistantStatus, Protocol):
+    """Controller/gateway boundary for conversation, scope, and memory-only history."""
+
+    def bind(
+        self,
+        service: TournamentService,
+        client: ProposalClient,
+        *,
+        scope: AssistantScope,
+    ) -> None: ...
+
+    def unbind(self) -> None: ...
+
+    def update_scope(self, scope: AssistantScope) -> None: ...
+
+    def send_message(self, message: str) -> ConversationTurn: ...
+
+    def reset_conversation(self) -> None: ...
+
+    @property
+    def conversation_turns(self) -> tuple[ConversationTurn, ...]: ...
+
+
+def _is_conversation_gateway(value: object) -> TypeGuard[AssistantGateway]:
+    methods = ("bind", "unbind", "update_scope", "send_message", "reset_conversation")
+    return isinstance(getattr(value, "available", None), bool) and all(
+        callable(getattr(value, name, None)) for name in methods
+    )
+
+
 class DisconnectedAssistant:
-    """Default assistant placeholder that works without any provider or SDK."""
+    """Explicitly unavailable assistant gateway with no provider or SDK."""
 
     @property
     def available(self) -> bool:
@@ -97,9 +215,69 @@ class DisconnectedAssistant:
     @property
     def status_text(self) -> str:
         return (
-            "Assistant disconnected (structured browsing, score entry, and pending "
-            "proposal review work without it; conversation arrives in E8.3)"
+            "Assistant disconnected (no provider configured; structured browsing, score "
+            "entry, pending review, and artifact opening work without it)"
         )
+
+    @property
+    def conversation_turns(self) -> tuple[ConversationTurn, ...]:
+        return ()
+
+    def bind(
+        self,
+        service: TournamentService,
+        client: ProposalClient,
+        *,
+        scope: AssistantScope,
+    ) -> None:
+        del service, client, scope
+
+    def unbind(self) -> None:
+        return None
+
+    def update_scope(self, scope: AssistantScope) -> None:
+        del scope
+
+    def reset_conversation(self) -> None:
+        return None
+
+    def send_message(self, message: str) -> ConversationTurn:
+        return ConversationTurn(
+            user_message=message,
+            assistant_text=None,
+            finish_reason=None,
+            iterations=0,
+            tool_call_count=0,
+            query_artifacts=(),
+            clarifications=(),
+            pending_proposals=(),
+            pending_groups=(),
+            errors=(
+                ConversationTurnError(
+                    category="assistant_unavailable",
+                    name="AssistantUnavailable",
+                    message=self.status_text,
+                ),
+            ),
+            conflicts=(),
+            ok=False,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ArtifactOpenResult:
+    """Outcome of opening the configured artifact path externally."""
+
+    hint: str | None
+    resolved_path: str | None
+    opened: bool
+    message: str
+
+
+def _default_artifact_opener(path: Path) -> bool:
+    """Open a local artifact with the system browser/handler."""
+
+    return bool(webbrowser.open(path.resolve().as_uri()))
 
 
 @dataclass(frozen=True, slots=True)
@@ -859,13 +1037,19 @@ class TournamentSession:
     def __init__(
         self,
         *,
-        assistant: AssistantGateway | None = None,
+        assistant: AssistantStatus | None = None,
         proposal_client_factory: Callable[[TournamentService], ProposalClient] | None = None,
+        artifact_opener: Callable[[Path], bool] | None = None,
     ) -> None:
-        self._assistant: AssistantGateway = (
-            DisconnectedAssistant() if assistant is None else assistant
+        status: AssistantStatus = DisconnectedAssistant() if assistant is None else assistant
+        self._assistant: AssistantStatus = status
+        self._assistant_gateway: AssistantGateway | None = (
+            status if _is_conversation_gateway(status) else None
         )
         self._proposal_client_factory = proposal_client_factory
+        self._artifact_opener: Callable[[Path], bool] = (
+            _default_artifact_opener if artifact_opener is None else artifact_opener
+        )
         self._repository: SqliteTournamentRepository | None = None
         self._service: TournamentService | None = None
         self._proposal_client: ProposalClient | None = None
@@ -880,10 +1064,27 @@ class TournamentSession:
         self.status_note = "Ready."
 
     @property
-    def assistant(self) -> AssistantGateway:
-        """The injected assistant gateway (disconnected by default)."""
+    def assistant(self) -> AssistantStatus:
+        """The injected assistant status/gateway (disconnected by default)."""
 
         return self._assistant
+
+    @property
+    def conversation_turns(self) -> tuple[ConversationTurn, ...]:
+        """Memory-only conversation turns for the currently open tournament."""
+
+        gateway = self._assistant_gateway
+        if gateway is None:
+            return ()
+        return gateway.conversation_turns
+
+    @property
+    def conversation_available(self) -> bool:
+        return (
+            self.is_open
+            and self._assistant_gateway is not None
+            and self._assistant_gateway.available
+        )
 
     @property
     def service(self) -> TournamentService:
@@ -970,6 +1171,148 @@ class TournamentSession:
             raise SessionError("No tournament is open.")
         return self._tournament
 
+    def _assistant_scope(self) -> AssistantScope:
+        tournament = self._tournament
+        division = self._current_division()
+        return AssistantScope(
+            tournament_id=None if tournament is None else tournament.id,
+            division_id=None if division is None else division.id,
+            round_number=self._round_number,
+        )
+
+    def _bind_assistant(self) -> None:
+        gateway = self._assistant_gateway
+        if gateway is None or self._service is None or self._proposal_client is None:
+            return
+        gateway.bind(self._service, self._proposal_client, scope=self._assistant_scope())
+
+    def _unbind_assistant(self) -> None:
+        gateway = self._assistant_gateway
+        if gateway is not None:
+            gateway.unbind()
+
+    def _notify_assistant_scope(self) -> None:
+        gateway = self._assistant_gateway
+        if gateway is not None and self._service is not None:
+            gateway.update_scope(self._assistant_scope())
+
+    def send_conversation_message(self, text: str) -> ConversationTurn:
+        """Run one assistant conversation turn against the shared service/client.
+
+        Conversation history remains memory-only in the bound gateway. Provider
+        failures are returned as structured conversation errors; an explicitly
+        disconnected assistant raises a clear ``SessionError``.
+        """
+
+        if not self.is_open:
+            raise SessionError("No tournament is open.")
+        message = text.strip()
+        if not message:
+            raise SessionError("Conversation message must not be empty.")
+        gateway = self._assistant_gateway
+        if gateway is None or not gateway.available:
+            raise SessionError(f"Assistant unavailable: {self.assistant_status}")
+        self._notify_assistant_scope()
+        try:
+            turn = gateway.send_message(message)
+        except SessionError:
+            raise
+        except Exception as exc:
+            raise SessionError(f"Assistant request failed: {exc}") from exc
+        if turn.pending_count:
+            self.status_note = (
+                f"Assistant turn complete: {len(turn.query_artifacts)} query artifact(s), "
+                f"{turn.pending_count} pending item(s) — open Pending Review (v) to "
+                "confirm or reject without another model call."
+            )
+        elif turn.errors:
+            self.status_note = f"Assistant error: {turn.errors[0].name} — {turn.errors[0].message}"
+        else:
+            self.status_note = (
+                f"Assistant turn complete: {turn.tool_call_count} tool call(s), "
+                f"{len(turn.query_artifacts)} query artifact(s)."
+            )
+        return turn
+
+    def reset_conversation(self) -> None:
+        """Clear memory-only assistant conversation history."""
+
+        gateway = self._assistant_gateway
+        if gateway is not None:
+            gateway.reset_conversation()
+        self.status_note = "Conversation history cleared (memory-only)."
+
+    def set_artifact_hint(self, path: str | Path | None) -> None:
+        """Set or clear the session's external artifact path hint."""
+
+        self._artifact_hint = _optional_path(path)
+        if self._artifact_hint is None:
+            self.status_note = "Artifact hint cleared."
+        else:
+            self.status_note = f"Artifact hint set to {self._artifact_hint}."
+
+    def _resolve_artifact_target(
+        self,
+        override: str | Path | None = None,
+    ) -> tuple[str | None, Path | None, str]:
+        hint = self._artifact_hint if override is None else _optional_path(override)
+        if hint is None:
+            return (
+                None,
+                None,
+                "No artifact path configured. Launch with --artifacts PATH or set the "
+                "artifact hint to open a generated report.",
+            )
+        hint_text = str(hint)
+        if not hint.exists():
+            return (
+                hint_text,
+                None,
+                f"Artifact path not found: {hint}. Generate artifacts first or pass "
+                "--artifacts PATH.",
+            )
+        if hint.is_dir():
+            for filename in ("report.html", "batch_report.html"):
+                candidate = hint / filename
+                if candidate.is_file():
+                    return hint_text, candidate, ""
+            return (
+                hint_text,
+                None,
+                f"Artifact directory {hint} does not contain report.html (or batch_report.html).",
+            )
+        if not hint.is_file():
+            return hint_text, None, f"Artifact path is not a file or directory: {hint}."
+        return hint_text, hint, ""
+
+    def open_artifact(self, path: str | Path | None = None) -> ArtifactOpenResult:
+        """Open the configured artifact externally through the injectable opener."""
+
+        hint_text, target, error = self._resolve_artifact_target(path)
+        if target is None:
+            message = error
+            self.status_note = message
+            return ArtifactOpenResult(hint_text, None, False, message)
+        try:
+            opened = bool(self._artifact_opener(target))
+        except Exception as exc:
+            message = (
+                f"Could not open artifact {target}: {type(exc).__name__}: {exc} "
+                "(headless environment or no browser handler?)"
+            )
+            self.status_note = message
+            return ArtifactOpenResult(hint_text, str(target), False, message)
+        if not opened:
+            message = (
+                f"Could not open artifact {target}: the system browser/handler reported "
+                "failure (headless environment or no browser available?)."
+            )
+            self.status_note = message
+            return ArtifactOpenResult(hint_text, str(target), False, message)
+        message = f"Opened artifact externally: {target}"
+        self.status_note = message
+        return ArtifactOpenResult(hint_text, str(target), True, message)
+
     def _current_division(self) -> Division | None:
         if self._tournament is None or not self._tournament.divisions:
             return None
@@ -1015,6 +1358,7 @@ class TournamentSession:
         self._last_refresh_version = tournament.state_version
         if previous_repository is not None and previous_repository is not repository:
             previous_repository.close()
+        self._bind_assistant()
 
     def open_tournament(
         self,
@@ -1171,6 +1515,7 @@ class TournamentSession:
         self._tournament = tournament
         self._clamp_selection()
         self._last_refresh_version = tournament.state_version
+        self._notify_assistant_scope()
         changed = tournament != previous_snapshot
         suffix = "state updated" if changed else "no changes"
         message = f"Refreshed to v{tournament.state_version} ({suffix})."
@@ -1197,6 +1542,7 @@ class TournamentSession:
         self._last_refresh_version = None
         self._dismissed_proposal_ids = set()
         self._dismissed_group_ids = set()
+        self._unbind_assistant()
         if repository is not None:
             repository.close()
 
@@ -1233,6 +1579,7 @@ class TournamentSession:
             self._round_number = preferred_round
         else:
             self._round_number = numbers[-1]
+        self._notify_assistant_scope()
         return True
 
     def next_division(self) -> bool:
@@ -1262,6 +1609,7 @@ class TournamentSession:
         if number == self._round_number:
             return False
         self._round_number = number
+        self._notify_assistant_scope()
         return True
 
     def next_round(self) -> bool:
@@ -1272,15 +1620,18 @@ class TournamentSession:
             return False
         if self._round_number is None:
             self._round_number = numbers[0]
+            self._notify_assistant_scope()
             return True
         try:
             position = numbers.index(self._round_number)
         except ValueError:
             self._round_number = numbers[-1]
+            self._notify_assistant_scope()
             return True
         if position >= len(numbers) - 1:
             return False
         self._round_number = numbers[position + 1]
+        self._notify_assistant_scope()
         return True
 
     def previous_round(self) -> bool:
@@ -1291,15 +1642,18 @@ class TournamentSession:
             return False
         if self._round_number is None:
             self._round_number = numbers[-1]
+            self._notify_assistant_scope()
             return True
         try:
             position = numbers.index(self._round_number)
         except ValueError:
             self._round_number = numbers[-1]
+            self._notify_assistant_scope()
             return True
         if position <= 0:
             return False
         self._round_number = numbers[position - 1]
+        self._notify_assistant_scope()
         return True
 
     def division_choices(self) -> tuple[DivisionView, ...]:
@@ -1516,6 +1870,7 @@ class TournamentSession:
         self._tournament = tournament
         self._clamp_selection()
         self._last_refresh_version = tournament.state_version
+        self._notify_assistant_scope()
         self.status_note = message
 
     def _sync_snapshot(self, message: str) -> Tournament | None:
@@ -2349,11 +2704,21 @@ class TournamentSession:
 
 
 __all__ = [
+    "ASSISTANT_ACTOR",
+    "ASSISTANT_CONTEXT",
     "TUI_ACTOR",
     "TUI_CONTEXT",
     "VIEW_NAMES",
+    "ArtifactOpenResult",
     "AssistantGateway",
+    "AssistantScope",
+    "AssistantStatus",
     "BoardRow",
+    "ConversationClarificationView",
+    "ConversationPendingNotification",
+    "ConversationQueryArtifact",
+    "ConversationTurn",
+    "ConversationTurnError",
     "DisconnectedAssistant",
     "DivisionView",
     "PairingView",
