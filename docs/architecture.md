@@ -43,8 +43,9 @@ LLM, or user interface. The application layer translates current tournament stat
 frozen `PairingRequest`, invokes the single `pair` dispatch entry point, independently
 validates the accepted `PairingResult` with the shared validator, and translates it back
 into domain boards and standalone byes. Baseline manual, seeded-random, and round-robin
-strategies plus King-of-the-Hill, Queen-of-the-Hill, and regular WESPA Swiss are
-implemented; Quartile pairing is not yet implemented, and no operation re-pairs players
+strategies plus King-of-the-Hill, Queen-of-the-Hill, regular WESPA Swiss, and fixed-group
+Quartile pairing are implemented in the pure pairing package; application-level Quartile
+block workflow and snapshot projection remain in E5.4, and no operation re-pairs players
 automatically after withdrawals, corrections, or other event-day changes.
 
 ## Dependency direction
@@ -558,9 +559,10 @@ remain empty (stdlib only for the engine and assistant adapter).
 Assistant transcripts remain memory-only (`AssistantSession.history`, reset/session
 scoped; the TUI gateway also clears its memory-only turns on open/close/switch/reset); the
 tournament database schema stays version 4 with no transcript, credential, or evaluation
-tables. Out of scope/remaining future work: Quartile pairing (E5.3/future), final
-reports/interchange (E9), hosted/web front end, multi-user/server auth, streaming/local-
-model quality guarantees, retrieval over documents, and autonomous confirmation.
+tables. Out of scope/remaining future work: Quartile application-level projection/workflow
+(E5.4), final reports/interchange (E9), hosted/web front end, multi-user/server auth,
+streaming/local-model quality guarantees, retrieval over documents, and autonomous
+confirmation.
 
 ### Textual TUI shell, conversation, score entry, pending review, and artifacts (E8.1-E8.3)
 
