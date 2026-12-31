@@ -36,7 +36,6 @@ from dornkirk.application.pairing import build_pairing_request
 from dornkirk.domain import (
     Board,
     DivisionId,
-    PlayerDetails,
     PlayerId,
     Round,
     RulesetRef,
@@ -48,6 +47,7 @@ from dornkirk.domain import (
 from dornkirk.pairing import PairingFailure, pair, serialize_trace
 from dornkirk.rules import calculate_standings
 from dornkirk.storage import SqliteTournamentRepository
+from tests.support import confirmed_player
 
 NOW = datetime(2026, 3, 1, 9, 0, tzinfo=UTC)
 HUMAN = RequestContext(Actor("director", "Tournament Director"), ChangeSource.HUMAN)
@@ -107,7 +107,7 @@ def _started_tournament(
     for name, rating in player_specs:
         tournament = service.add_player(
             division_id,
-            PlayerDetails(name, rating=rating),
+            confirmed_player(name, rating=rating),
             context=HUMAN,
         )
     tournament = service.start_tournament(context=HUMAN)

@@ -20,13 +20,13 @@ from dornkirk.domain import (
     InvalidTransitionError,
     InvalidValueError,
     Player,
-    PlayerDetails,
     RulesetRef,
     Tournament,
     TournamentNotInSetupError,
     TournamentStatus,
 )
 from dornkirk.storage import SqliteTournamentRepository
+from tests.support import confirmed_player
 
 HUMAN = RequestContext(Actor("local-director", "Local Tournament Director"), ChangeSource.HUMAN)
 
@@ -75,49 +75,49 @@ def test_e1_headless_workflow_survives_copy_and_reopen(tmp_path: Path) -> None:
 
         tournament = service.add_player(
             open_id,
-            PlayerDetails("Alice Example", "W1001", 1800, "USA"),
+            confirmed_player("Alice Example", "W1001", 1800, "USA"),
             display_number=1,
             context=HUMAN,
         )
         tournament = service.add_player(
             open_id,
-            PlayerDetails("Bob Example", "W1002", 1700),
+            confirmed_player("Bob Example", "W1002", 1700),
             display_number=3,
             context=HUMAN,
         )
         tournament = service.add_player(
             open_id,
-            PlayerDetails("Eve Example", rating=1600),
+            confirmed_player("Eve Example", rating=1600),
             context=HUMAN,
         )
         tournament = service.add_player(
             intermediate_id,
-            PlayerDetails("Cara Example", "W1004", 1550, "CAN"),
+            confirmed_player("Cara Example", "W1004", 1550, "CAN"),
             display_number=1,
             context=HUMAN,
         )
         tournament = service.add_player(
             intermediate_id,
-            PlayerDetails("Dana Example"),
+            confirmed_player("Dana Example"),
             display_number=2,
             context=HUMAN,
         )
         tournament = service.add_player(
             novice_id,
-            PlayerDetails("Frank Example", "W1006", 1400, "GBR"),
+            confirmed_player("Frank Example", "W1006", 1400, "GBR"),
             display_number=1,
             context=HUMAN,
         )
         tournament = service.add_player(
             novice_id,
-            PlayerDetails("Grace Example"),
+            confirmed_player("Grace Example"),
             context=HUMAN,
         )
 
         bob = _player_named(tournament, "Bob Example")
         tournament = service.update_player(
             bob.id,
-            PlayerDetails("Robert Example", "W1002", 1750, "GBR"),
+            confirmed_player("Robert Example", "W1002", 1750, "GBR"),
             context=HUMAN,
         )
         grace = _player_named(tournament, "Grace Example")
@@ -139,12 +139,12 @@ def test_e1_headless_workflow_survives_copy_and_reopen(tmp_path: Path) -> None:
         history_before_invalid = service.audit_history()
         with pytest.raises(DuplicateError):
             service.add_player(
-                open_id, PlayerDetails("Number One Again"), display_number=1, context=HUMAN
+                open_id, confirmed_player("Number One Again"), display_number=1, context=HUMAN
             )
         with pytest.raises(DivisionNotEmptyError):
             service.remove_division(open_id, context=HUMAN)
         with pytest.raises(DivisionNotFoundError):
-            service.add_player(novice_id, PlayerDetails("No Division"), context=HUMAN)
+            service.add_player(novice_id, confirmed_player("No Division"), context=HUMAN)
         with pytest.raises(DuplicateError):
             service.renumber_player(dana.id, 1, context=HUMAN)
         with pytest.raises(InvalidTransitionError):
@@ -163,7 +163,7 @@ def test_e1_headless_workflow_survives_copy_and_reopen(tmp_path: Path) -> None:
         with pytest.raises(TournamentNotInSetupError):
             service.remove_player(_player_named(started, "Alice Example").id, context=HUMAN)
         with pytest.raises(TournamentNotInSetupError):
-            service.add_player(open_id, PlayerDetails("Late Entry"), context=HUMAN)
+            service.add_player(open_id, confirmed_player("Late Entry"), context=HUMAN)
         assert service.get_tournament() == started
         assert service.audit_history() == history_before_locked
 
@@ -190,7 +190,7 @@ def test_e1_headless_workflow_survives_copy_and_reopen(tmp_path: Path) -> None:
         "Eve Example",
         "Robert Example",
     ]
-    assert _player_named(final_tournament, "Robert Example").details == PlayerDetails(
+    assert _player_named(final_tournament, "Robert Example").details == confirmed_player(
         "Robert Example", "W1002", 1750, "GBR"
     )
 

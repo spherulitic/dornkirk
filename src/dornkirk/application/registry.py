@@ -266,6 +266,16 @@ class AddPlayerInput:
 
 
 @dataclass(frozen=True, slots=True)
+class AddWespaPlayerInput:
+    """Semantic arguments for adding a new player from a selected WESPA record."""
+
+    division_id: DivisionId
+    record: WespaPlayerRecord
+    retrieved_at: datetime
+    display_number: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class UpdatePlayerInput:
     """Semantic arguments for ``update_player``."""
 
@@ -597,7 +607,8 @@ P_TOURNAMENT_IN_PROGRESS = Precondition(
 P_TOURNAMENT_COMPLETED = Precondition("tournament_completed", "The tournament must be completed.")
 P_TOURNAMENT_READY = Precondition(
     "tournament_ready",
-    "The tournament must satisfy readiness rules before it can start.",
+    "The tournament must satisfy structural readiness and every player must be "
+    "WESPA-verified or explicitly confirmed new/unrated before it can start.",
 )
 P_TOURNAMENT_COMPLETABLE = Precondition(
     "tournament_completable",
@@ -1105,6 +1116,26 @@ def _build_entries() -> tuple[OperationEntry, ...]:
             ),
             policy=ConfirmationPolicy.NONE,
             audit_operation="player.add",
+        ),
+        _mutation(
+            "add_wespa_player",
+            "Add a setup-stage player from a WESPA directory record with verification provenance.",
+            input_type=AddWespaPlayerInput,
+            preconditions=(
+                P_TOURNAMENT_EXISTS,
+                P_TOURNAMENT_IN_SETUP,
+                P_DIVISION_EXISTS,
+                P_DISPLAY_NUMBER_AVAILABLE,
+                P_WESPA_ID_UNIQUE,
+            ),
+            errors=_mutation_errors(
+                E_TOURNAMENT_NOT_IN_SETUP,
+                E_DIVISION_NOT_FOUND,
+                E_INVALID_VALUE,
+                E_DUPLICATE,
+            ),
+            policy=ConfirmationPolicy.NONE,
+            audit_operation="player.add_verified",
         ),
         _mutation(
             "update_player",
@@ -1779,6 +1810,7 @@ __all__ = [
     "AddDraftBoardInput",
     "AddDraftStandaloneOutcomeInput",
     "AddPlayerInput",
+    "AddWespaPlayerInput",
     "ApplyWespaPlayerRecordInput",
     "AuditHistoryInput",
     "CompleteTournamentInput",

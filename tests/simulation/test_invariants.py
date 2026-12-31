@@ -12,7 +12,6 @@ from dornkirk.domain import (
     GameOutcome,
     PairingProvenance,
     Player,
-    PlayerDetails,
     PlayerId,
     Round,
     RulesetRef,
@@ -47,6 +46,7 @@ from dornkirk.tournament_plan import (
 )
 from dornkirk.tournament_plan import PlayerDetails as PlanPlayerDetails
 from dornkirk.tournament_plan import RulesetRef as PlanRulesetRef
+from tests.support import confirmed_player
 
 P1 = PlayerId(UUID(int=101))
 P2 = PlayerId(UUID(int=102))
@@ -70,7 +70,7 @@ def _division(
             Player(
                 id=player_id,
                 display_number=index,
-                details=PlayerDetails(f"Player {index}"),
+                details=confirmed_player(f"Player {index}"),
             )
             for index, player_id in enumerate(players, start=1)
         ),

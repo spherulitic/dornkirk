@@ -26,6 +26,7 @@ from dornkirk.domain import (
     Tournament,
 )
 from dornkirk.storage import SqliteTournamentRepository
+from tests.support import confirmed_player
 
 FIXTURE_CONTEXT = RequestContext(Actor("fixture-director", "Fixture Director"), ChangeSource.HUMAN)
 
@@ -85,9 +86,9 @@ def create_main_fixture(path: Path) -> None:
             tournament,
             "Open",
             [
-                PlayerDetails("Alice", "W1", 1800, "USA"),
-                PlayerDetails("Bob", "W2", 1700, "RSA"),
-                PlayerDetails("Cara", "W3", 1600, "GBR"),
+                confirmed_player("Alice", "W1", 1800, "USA"),
+                confirmed_player("Bob", "W2", 1700, "RSA"),
+                confirmed_player("Cara", "W3", 1600, "GBR"),
             ],
         )
         tournament = _add_players(
@@ -95,15 +96,15 @@ def create_main_fixture(path: Path) -> None:
             tournament,
             "Intermediate",
             [
-                PlayerDetails("Dan", None, 1500, "USA"),
-                PlayerDetails("Eve", None, 1400, "CAN"),
+                confirmed_player("Dan", None, 1500, "USA"),
+                confirmed_player("Eve", None, 1400, "CAN"),
             ],
         )
         tournament = _add_players(
             service,
             tournament,
             "Novice",
-            [PlayerDetails("Frank", None, 1200)],
+            [confirmed_player("Frank", None, 1200)],
         )
         open_id = _division(tournament, "Open").id
         intermediate_id = _division(tournament, "Intermediate").id
@@ -178,7 +179,7 @@ def create_fast_score_fixture(path: Path) -> None:
         ):
             tournament = service.add_player(
                 division.id,
-                PlayerDetails(name, wespa_id=f"W{index}", rating=1800 - index * 10),
+                confirmed_player(name, wespa_id=f"W{index}", rating=1800 - index * 10),
                 context=FIXTURE_CONTEXT,
             )
         tournament = service.start_tournament(context=FIXTURE_CONTEXT)
@@ -217,7 +218,7 @@ def create_zero_round_fixture(path: Path) -> None:
         division = _division(tournament, "Solo")
         service.add_player(
             division.id,
-            PlayerDetails("Solo Player", rating=1234),
+            confirmed_player("Solo Player", rating=1234),
             context=FIXTURE_CONTEXT,
         )
 
@@ -250,7 +251,7 @@ def create_unsupported_ruleset_fixture(path: Path) -> None:
         division = _division(tournament, "Open")
         service.add_player(
             division.id,
-            PlayerDetails("Alice"),
+            confirmed_player("Alice"),
             context=FIXTURE_CONTEXT,
         )
 
@@ -289,19 +290,19 @@ def create_conversation_fixture(path: Path) -> None:
             tournament,
             "Open",
             [
-                PlayerDetails("Alice", "W1", 1800, "USA"),
-                PlayerDetails("Bob", "W2", 1700, "RSA"),
-                PlayerDetails("Cara", "W3", 1600, "GBR"),
-                PlayerDetails("Dan", "W4", 1500, "USA"),
-                PlayerDetails("Eve", "W5", 1400, "CAN"),
-                PlayerDetails("Frank", "W6", 1300, "AUS"),
+                confirmed_player("Alice", "W1", 1800, "USA"),
+                confirmed_player("Bob", "W2", 1700, "RSA"),
+                confirmed_player("Cara", "W3", 1600, "GBR"),
+                confirmed_player("Dan", "W4", 1500, "USA"),
+                confirmed_player("Eve", "W5", 1400, "CAN"),
+                confirmed_player("Frank", "W6", 1300, "AUS"),
             ],
         )
         tournament = _add_players(
             service,
             tournament,
             "Intermediate",
-            [PlayerDetails("Alice"), PlayerDetails("Bob")],
+            [confirmed_player("Alice"), confirmed_player("Bob")],
         )
         open_id = _division(tournament, "Open").id
         alice: PlayerId = _player(tournament, "Open", "Alice").id

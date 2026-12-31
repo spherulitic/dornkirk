@@ -37,6 +37,7 @@ from dornkirk.application.registry import (
     AddDraftBoardInput,
     AddDraftStandaloneOutcomeInput,
     AddPlayerInput,
+    AddWespaPlayerInput,
     ApplyWespaPlayerRecordInput,
     CompleteTournamentInput,
     ConfirmationPolicy,
@@ -253,6 +254,10 @@ def _dispatch_planner(
             return _plan_reorder_divisions(base, _typed(arguments, ReorderDivisionsInput))
         case "add_player":
             return _plan_add_player(base, _typed(arguments, AddPlayerInput), id_generator)
+        case "add_wespa_player":
+            return _plan_add_wespa_player(
+                base, _typed(arguments, AddWespaPlayerInput), id_generator
+            )
         case "update_player":
             return _plan_update_player(base, _typed(arguments, UpdatePlayerInput))
         case "apply_wespa_player_record":
@@ -541,6 +546,55 @@ def _plan_add_player(
         ("wespa_id", arguments.details.wespa_id),
         ("rating", arguments.details.rating),
         ("country", arguments.details.country),
+    )
+    return _Transition(updated, audit_details)
+
+
+def _plan_add_wespa_player(
+    current: Tournament,
+    arguments: AddWespaPlayerInput,
+    id_generator: IdGenerator,
+) -> _Transition:
+    if not isinstance(arguments.record, WespaPlayerRecord):
+        raise InvalidOperationInputError(
+            "add_wespa_player",
+            "record must be a WespaPlayerRecord",
+            field="record",
+        )
+    record = arguments.record
+    validation = WespaValidation(
+        status=WespaValidationStatus.VERIFIED,
+        source_url=record.source_url,
+        retrieved_at=arguments.retrieved_at,
+        snapshot_digest=record.snapshot_digest(),
+    )
+    details = PlayerDetails(
+        name=record.name,
+        wespa_id=record.player_id,
+        rating=record.rating,
+        country=record.country,
+        wespa_validation=validation,
+    )
+    division = find_division(current, arguments.division_id)
+    number = (
+        next_available_number(division)
+        if arguments.display_number is None
+        else arguments.display_number
+    )
+    player_id = id_generator.new_player_id()
+    updated = current.add_player(arguments.division_id, player_id, number, details)
+    audit_details: AuditDetails = (
+        ("division_id", str(arguments.division_id)),
+        ("player_id", str(player_id)),
+        ("display_number", number),
+        ("name", details.name),
+        ("wespa_id", details.wespa_id),
+        ("rating", details.rating),
+        ("country", details.country),
+        ("wespa_validation_status", validation.status.value),
+        ("wespa_source_url", validation.source_url),
+        ("wespa_retrieved_at", arguments.retrieved_at.isoformat()),
+        ("wespa_snapshot_digest", validation.snapshot_digest),
     )
     return _Transition(updated, audit_details)
 

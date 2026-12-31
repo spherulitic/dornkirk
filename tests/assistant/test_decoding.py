@@ -11,6 +11,7 @@ from dornkirk.application import (
     AddDraftBoardInput,
     AddDraftStandaloneOutcomeInput,
     AddPlayerInput,
+    AddWespaPlayerInput,
     ApplyWespaPlayerRecordInput,
     AuditHistoryInput,
     CompleteTournamentInput,
@@ -119,6 +120,18 @@ def _representative_inputs() -> dict[str, object]:
         "add_player": AddPlayerInput(
             DIV,
             PlayerDetails("Alice", wespa_id="W1", rating=1800, country="NZL"),
+            display_number=3,
+        ),
+        "add_wespa_player": AddWespaPlayerInput(
+            DIV,
+            WespaPlayerRecord(
+                "3039",
+                "Alice",
+                "USA",
+                1777,
+                "https://wespa-api.example/v2/player/3039",
+            ),
+            datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
             display_number=3,
         ),
         "apply_wespa_player_record": ApplyWespaPlayerRecordInput(

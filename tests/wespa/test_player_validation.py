@@ -113,6 +113,7 @@ def test_validation_rejects_duplicate_wespa_id_without_mutation() -> None:
 
 def test_validation_requires_setup_stage() -> None:
     service, _, player_id = _setup(InMemoryTournamentRepository())
+    service.mark_player_new_unrated(player_id, context=HUMAN)
     service.start_tournament(context=HUMAN)
     before = service.get_tournament()
     with pytest.raises(TournamentNotInSetupError):

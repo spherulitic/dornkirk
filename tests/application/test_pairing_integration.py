@@ -28,7 +28,6 @@ from dornkirk.domain import (
     Board,
     DivisionId,
     DivisionNotFoundError,
-    PlayerDetails,
     PlayerId,
     PlayerStatus,
     Round,
@@ -43,6 +42,7 @@ from dornkirk.domain import (
     TournamentStatus,
 )
 from dornkirk.pairing import PairingResult, ResultBoard
+from tests.support import confirmed_player
 
 NOW = datetime(2026, 3, 1, 9, 0, tzinfo=UTC)
 HUMAN = RequestContext(Actor("director", "Tournament Director"), ChangeSource.HUMAN)
@@ -103,7 +103,7 @@ def _started_tournament(
     for number in range(1, players + 1):
         tournament = service.add_player(
             division_id,
-            PlayerDetails(f"Player {number}"),
+            confirmed_player(f"Player {number}"),
             context=HUMAN,
         )
     tournament = service.start_tournament(context=HUMAN)
@@ -720,7 +720,7 @@ def test_pairing_refusals_by_lifecycle_division_round_and_non_draft() -> None:
     for number in range(1, 5):
         setup = service.add_player(
             division_id,
-            PlayerDetails(f"Player {number}"),
+            confirmed_player(f"Player {number}"),
             context=HUMAN,
         )
     players = tuple(player.id for player in setup.divisions[0].players)

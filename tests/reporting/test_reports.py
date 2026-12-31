@@ -14,8 +14,9 @@ from dornkirk.application import (
     TournamentService,
 )
 from dornkirk.application.reporting import build_report_bundle, write_tournament_reports
-from dornkirk.domain import PlayerDetails, RulesetRef, Tournament
+from dornkirk.domain import RulesetRef, Tournament
 from dornkirk.wespa import WespaPlayerRecord
+from tests.support import confirmed_player
 
 HUMAN = RequestContext(Actor("director", "Director"), ChangeSource.HUMAN)
 
@@ -31,7 +32,7 @@ def _completed_tournament() -> Tournament:
     tournament = service.add_division("Open", context=HUMAN)
     division_id = tournament.divisions[0].id
     for name in ("Alice", "Bob", "Cara", "Dan"):
-        tournament = service.add_player(division_id, PlayerDetails(name), context=HUMAN)
+        tournament = service.add_player(division_id, confirmed_player(name), context=HUMAN)
     ids = [player.id for player in tournament.divisions[0].players]
     for number, player_id in enumerate(ids, start=1):
         tournament = service.apply_wespa_player_record(

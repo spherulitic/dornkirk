@@ -71,15 +71,28 @@ Fill in the create screen:
   Cara Example
   ```
 
-Press `Ctrl+S` to create the file. You now have a setup-stage tournament and roster.
-(To reopen an existing tournament later:
-`uv run --extra tui python -m dornkirk.tui ~/tournaments/club-night.db`.)
+Press `Ctrl+S` to create the file. Dornkirk checks the roster against the public WESPA
+player directory while creating it: a unique exact name match imports the canonical
+name, country, rating, and WESPA id with verification provenance. If WESPA is unavailable,
+or a name is ambiguous or not found, the player is still added as **unverified** and
+must be checked before the tournament can start. Setup may pause briefly while it asks
+WESPA about the roster.
+
+You now have a setup-stage tournament and roster. (To reopen an existing tournament
+later: `uv run --extra tui python -m dornkirk.tui ~/tournaments/club-night.db`.)
 
 ### 4. Start and run rounds with the assistant
 
-The assistant only proposes actions. **Nothing changes until you review and confirm the
+The assistant proposes most changes. **Nothing changes until you review and confirm the
 proposal.** In the steps below, `v` opens Pending Review, `c` confirms, `x` rejects, and
-`Esc` closes.
+`Esc` closes. The exception is setup player registration: asking the assistant to add or
+verify a player uses the WESPA directory and takes effect immediately, without a pending
+proposal. A requested “new/unrated” confirmation still appears in Pending Review so you
+approve it explicitly.
+
+Every player must be **WESPA-verified** or explicitly **confirmed new/unrated** before the
+tournament can start. If someone is unverified after creation, ask the assistant to
+verify them (or confirm them as new/unrated), or use the CLI commands described below.
 
 1. **Start the tournament.** Press `c`, type:
    ```
@@ -135,7 +148,9 @@ pairings/results/standings, enter and correct scores, review/confirm pending pro
 and open artifact reports. The current TUI has no direct buttons for starting a
 tournament, creating rounds, or generating pairings without the assistant; for a
 no-assistant event, prepare the tournament with a plan/CLI (ask a technical helper or see
-**Headless plans, simulation, and CLI** below) or use a prepared tournament file.
+**Headless plans, simulation, and CLI** below) or use a prepared tournament file. Any
+player left unverified must be resolved with `wespa-verify` or `wespa-confirm-new` before
+the tournament can start.
 
 ### 5. More information
 
@@ -227,7 +242,13 @@ the dock.
   official engine query output, standings/pairings numbers, clarifications, conflicts,
   and errors.
 - Pending proposal/group notifications appear with a link to `v`; confirm or reject them
-  there. The assistant can never confirm/execute its own proposals.
+  there. The assistant can never confirm/execute its own general proposals.
+- During setup, asking the assistant to add a player or verify an existing player checks
+  WESPA and executes immediately, without Pending Review. A unique exact match imports
+  canonical verified data; an outage, ambiguous name, or missing match adds/leaves the
+  player unverified. Asking to confirm someone as new/unrated still creates a pending
+  proposal for explicit approval, and the tournament cannot start until every player is
+  verified or confirmed new.
 - Conversation history is memory-only and resets when you open/close/switch tournament.
   Nothing is stored in the `.db`, artifacts, or repository.
 - If the provider is missing/failing/malformed, the pane shows a structured error; all
@@ -262,8 +283,11 @@ The output directory contains self-contained HTML: `pairings.html`, `standings.h
 `scorecards.html`, and `index.html`. It opens in any browser and prints with the browser's
 print command. The TUI `--artifacts` option can point at the report directory.
 
-Before a WESPA submission, check each player against the public WESPA player directory.
-Search first, then import the exact player id you selected:
+Before starting the tournament or making a WESPA submission, resolve every unverified
+player against the public WESPA player directory. New players added through the create
+screen or assistant are checked automatically first; use these commands to resolve
+players that could not be matched or were added during an outage. Search first, then
+import the exact player id you selected:
 
 ```sh
 uv run python -m dornkirk.cli wespa-search "Player Name"
@@ -280,9 +304,9 @@ uv run python -m dornkirk.cli wespa-confirm-new ~/tournaments/club-night.db \
   --division Open --player 2
 ```
 
-Players left unverified block `.TOU` export; Dornkirk never guesses that an unchecked
-name is a new player. Once all rounds are complete and players are verified or confirmed
-new, export one `.TOU` file per division:
+Players left unverified block both tournament start and `.TOU` export; Dornkirk never
+guesses that an unchecked name is a new player. Once all players are resolved and all
+rounds are complete, export one `.TOU` file per division:
 
 ```sh
 uv run python -m dornkirk.cli export-tou ~/tournaments/club-night.db \

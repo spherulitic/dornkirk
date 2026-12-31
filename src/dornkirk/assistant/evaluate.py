@@ -154,10 +154,23 @@ def _build_fixture(
     )
     tournament = service.add_division(division_name, context=HUMAN)
     division_id = tournament.divisions[0].id
+    from dornkirk.domain import WespaValidation, WespaValidationStatus
+
     for index, name in enumerate(names, start=1):
+        validation = WespaValidation(
+            status=WespaValidationStatus.VERIFIED,
+            source_url=f"https://wespa-api.example/v2/player/EV{index}",
+            retrieved_at=datetime(2026, 1, 1, tzinfo=UTC),
+            snapshot_digest="0" * 64,
+        )
         service.add_player(
             division_id,
-            PlayerDetails(name, wespa_id=f"EV{index}", rating=1900 - index * 10),
+            PlayerDetails(
+                name,
+                wespa_id=f"EV{index}",
+                rating=1900 - index * 10,
+                wespa_validation=validation,
+            ),
             context=HUMAN,
         )
     service.start_tournament(context=HUMAN)

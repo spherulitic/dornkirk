@@ -14,6 +14,7 @@ from dornkirk.application import (
     AddDraftBoardInput,
     AddDraftStandaloneOutcomeInput,
     AddPlayerInput,
+    AddWespaPlayerInput,
     ApplyWespaPlayerRecordInput,
     AuditHistoryInput,
     ChangeSource,
@@ -81,7 +82,6 @@ from dornkirk.domain import (
     InvalidTransitionError,
     InvalidValueError,
     Player,
-    PlayerDetails,
     PlayerId,
     PlayerNotFoundError,
     PlayerStatusError,
@@ -110,6 +110,7 @@ from dornkirk.tournament_plan import PlayerDetails as PlanPlayerDetails
 from dornkirk.tournament_plan import RoundRobinOptions as PlanRoundRobinOptions
 from dornkirk.tournament_plan import RulesetRef as PlanRulesetRef
 from dornkirk.wespa import WespaPlayerRecord
+from tests.support import confirmed_player
 
 NOW = datetime(2026, 1, 15, 9, 30, tzinfo=UTC)
 HUMAN = RequestContext(Actor("director", "Tournament Director"), ChangeSource.HUMAN)
@@ -198,7 +199,7 @@ def _populated(
     tournament = service.add_division("Open", context=HUMAN)
     division_id = tournament.divisions[0].id
     for name in players:
-        tournament = service.add_player(division_id, PlayerDetails(name), context=HUMAN)
+        tournament = service.add_player(division_id, confirmed_player(name), context=HUMAN)
     ids = tuple(player.id for player in tournament.divisions[0].players)
     return tournament, division_id, ids
 
@@ -350,7 +351,23 @@ def _scenario_add_player(service: TournamentService) -> object:
     _, division_id, _ = _populated(service)
     return AddPlayerInput(
         division_id=division_id,
-        details=PlayerDetails("Erin", "W9", 1600, "NZL"),
+        details=confirmed_player("Erin", "W9", 1600, "NZL"),
+    )
+
+
+def _scenario_add_wespa_player(service: TournamentService) -> object:
+    _, division_id, _ = _populated(service)
+    return AddWespaPlayerInput(
+        division_id=division_id,
+        record=WespaPlayerRecord(
+            "4040",
+            "Erin",
+            "NZL",
+            1600,
+            "https://wespa-api.example/v2/player/4040",
+        ),
+        retrieved_at=datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
+        display_number=9,
     )
 
 
@@ -358,7 +375,7 @@ def _scenario_update_player(service: TournamentService) -> object:
     tournament, _, _ = _populated(service)
     return UpdatePlayerInput(
         player_id=_player_named(tournament, "Alice").id,
-        details=PlayerDetails("Alice Smith", "W1", 1850, "CAN"),
+        details=confirmed_player("Alice Smith", "W1", 1850, "CAN"),
     )
 
 
@@ -652,6 +669,7 @@ SCENARIOS: dict[str, Callable[[TournamentService], object]] = {
     "add_draft_board": _scenario_add_draft_board,
     "add_draft_standalone_outcome": _scenario_add_draft_standalone_outcome,
     "add_player": _scenario_add_player,
+    "add_wespa_player": _scenario_add_wespa_player,
     "apply_wespa_player_record": _scenario_apply_wespa_player_record,
     "complete_tournament": _scenario_complete_tournament,
     "convert_game_to_bye_forfeit": _scenario_convert_game_to_bye_forfeit,
@@ -718,7 +736,7 @@ def _history_or_empty(service: TournamentService) -> tuple[object, ...]:
 
 
 def test_scenarios_cover_every_registered_mutation() -> None:
-    assert len(MUTATION_NAMES) == 38
+    assert len(MUTATION_NAMES) == 39
     assert set(SCENARIOS) == set(MUTATION_NAMES)
 
 
@@ -806,7 +824,7 @@ def test_preview_allocates_ids_once_and_apply_reuses_them() -> None:
         "add_player",
         AddPlayerInput(
             division_id=new_division_id,
-            details=PlayerDetails("Alice", "W1", 1800, "USA"),
+            details=confirmed_player("Alice", "W1", 1800, "USA"),
         ),
     )
     assert generator.player_ids == 1
@@ -918,7 +936,7 @@ def test_registry_dispatch_rejects_unknown_operations_and_bad_input_contracts() 
             "add_division",
             AddPlayerInput(
                 division_id=snapshot.divisions[0].id,
-                details=PlayerDetails("Alice"),
+                details=confirmed_player("Alice"),
             ),
         )
     assert wrong_preview_type.value.operation == "add_division"
@@ -977,7 +995,7 @@ def _failure_scenarios() -> dict[
         _, division_id, _ = _populated(service)
         return AddPlayerInput(
             division_id=division_id,
-            details=PlayerDetails("Erin"),
+            details=confirmed_player("Erin"),
             display_number=1,
         )
 
@@ -992,7 +1010,7 @@ def _failure_scenarios() -> dict[
         _populated(service)
         return AddPlayerInput(
             division_id=DivisionId(UUID(int=9999)),
-            details=PlayerDetails("Erin"),
+            details=confirmed_player("Erin"),
         )
 
     def start_not_ready(service: TournamentService) -> object:
@@ -1004,7 +1022,7 @@ def _failure_scenarios() -> dict[
         _, division_id, _ = _started(service)
         return AddPlayerInput(
             division_id=division_id,
-            details=PlayerDetails("Erin"),
+            details=confirmed_player("Erin"),
         )
 
     def start_round_not_ready(service: TournamentService) -> object:
@@ -1049,7 +1067,7 @@ def _failure_scenarios() -> dict[
         _populated(service)
         return UpdatePlayerInput(
             player_id=PlayerId(UUID(int=9999)),
-            details=PlayerDetails("Ghost"),
+            details=confirmed_player("Ghost"),
         )
 
     return {

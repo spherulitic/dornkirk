@@ -40,7 +40,6 @@ from dornkirk.application import (
 from dornkirk.domain import (
     Division,
     DivisionId,
-    PlayerDetails,
     PlayerId,
     Round,
     RoundStatus,
@@ -58,6 +57,7 @@ from dornkirk.tournament_plan import (
     parse_plan_toml,
     plan_digest,
 )
+from tests.support import confirmed_player
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 NOW = datetime(2026, 6, 1, 9, 0, tzinfo=UTC)
@@ -228,7 +228,7 @@ def test_e5_koth_qoth_bye_first_replay_provenance_and_copy_reopen(tmp_path: Path
         for number in range(1, 10):
             tournament = service.add_player(
                 division_id,
-                PlayerDetails(f"Player {number}", rating=2100 - number * 50),
+                confirmed_player(f"Player {number}", rating=2100 - number * 50),
                 context=HUMAN,
             )
         tournament = service.start_tournament(context=HUMAN)
@@ -480,12 +480,12 @@ def test_e5_swiss_repeat_cap_promotion_and_regular_vs_fontes_as_of(tmp_path: Pat
         groups_id = _division(tournament, "Groups").id
         for name, rating in (("Repeat One", 1900), ("Repeat Two", 1800)):
             tournament = service.add_player(
-                repeat_id, PlayerDetails(name, rating=rating), context=HUMAN
+                repeat_id, confirmed_player(name, rating=rating), context=HUMAN
             )
         for number in range(1, 9):
             tournament = service.add_player(
                 groups_id,
-                PlayerDetails(f"Group {number}", rating=2000 - number * 10),
+                confirmed_player(f"Group {number}", rating=2000 - number * 10),
                 context=HUMAN,
             )
         tournament = service.start_tournament(context=HUMAN)
@@ -820,13 +820,13 @@ def test_e5_quartile_shapes_blocks_byes_continuation_and_strategy_switch(
         for number in range(1, 14):
             tournament = service.add_player(
                 block_id,
-                PlayerDetails(f"Block {number:02d}", rating=2200 - number * 20),
+                confirmed_player(f"Block {number:02d}", rating=2200 - number * 20),
                 context=HUMAN,
             )
         for number in range(1, 11):
             tournament = service.add_player(
                 switch_id,
-                PlayerDetails(f"Switch {number:02d}", rating=2100 - number * 20),
+                confirmed_player(f"Switch {number:02d}", rating=2100 - number * 20),
                 context=HUMAN,
             )
         tournament = service.start_tournament(context=HUMAN)
@@ -1031,7 +1031,7 @@ def test_e5_quartile_refusals_are_atomic(tmp_path: Path) -> None:
             for number in range(1, count + 1):
                 tournament = service.add_player(
                     division_id,
-                    PlayerDetails(f"{prefix} {number:02d}", rating=2000 - number * 10),
+                    confirmed_player(f"{prefix} {number:02d}", rating=2000 - number * 10),
                     context=HUMAN,
                 )
         tournament = service.start_tournament(context=HUMAN)

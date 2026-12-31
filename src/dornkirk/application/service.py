@@ -20,6 +20,7 @@ from dornkirk.application.registry import (
     AddDraftBoardInput,
     AddDraftStandaloneOutcomeInput,
     AddPlayerInput,
+    AddWespaPlayerInput,
     ApplyWespaPlayerRecordInput,
     CompleteTournamentInput,
     ConvertGameToByeForfeitInput,
@@ -211,6 +212,28 @@ class TournamentService:
             AddPlayerInput(
                 division_id=division_id,
                 details=details,
+                display_number=display_number,
+            ),
+            context,
+        )
+
+    def add_wespa_player(
+        self,
+        division_id: DivisionId,
+        record: WespaPlayerRecord,
+        *,
+        context: RequestContext,
+        retrieved_at: datetime,
+        display_number: int | None = None,
+    ) -> Tournament:
+        """Add a setup-stage player with verified WESPA identity provenance."""
+
+        return self._execute(
+            "add_wespa_player",
+            AddWespaPlayerInput(
+                division_id=division_id,
+                record=record,
+                retrieved_at=retrieved_at,
                 display_number=display_number,
             ),
             context,

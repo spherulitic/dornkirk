@@ -30,7 +30,6 @@ from dornkirk.domain import (
     Division,
     DivisionId,
     Player,
-    PlayerDetails,
     PlayerId,
     Round,
     RoundStatus,
@@ -43,6 +42,7 @@ from dornkirk.domain import (
 )
 from dornkirk.rules import DivisionStandings, StandingsRow, calculate_standings
 from dornkirk.storage import SqliteTournamentRepository
+from tests.support import confirmed_player
 
 NOW = datetime(2026, 3, 14, 9, 0, tzinfo=UTC)
 HUMAN = RequestContext(Actor("local-director", "Local Tournament Director"), ChangeSource.HUMAN)
@@ -152,7 +152,7 @@ def test_e3_pairing_headless_workflow_survives_copy_and_reopen(tmp_path: Path) -
         for name in ("Alice", "Bob", "Cara", "Dan", "Eve"):
             tournament = service.add_player(
                 division_id,
-                PlayerDetails(f"{name} Example"),
+                confirmed_player(f"{name} Example"),
                 context=HUMAN,
             )
         service.reconfigure_tournament(default_bye_spread=60, context=HUMAN)

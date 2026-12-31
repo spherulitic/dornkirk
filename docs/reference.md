@@ -69,14 +69,18 @@ and a single SQLite tournament file, a client can:
   blocking valid items, and execution commits each accepted item atomically in order with
   its own version increment, audit entry, and `group_id`/item metadata (partial independent
   semantics, no group rollback or silent replanning);
-- expose registry-derived assistant tools through `dornkirk.assistant`: all 42 registered
-  operations are generated deterministically as 6 read-only `query_<operation>` and 36
-  pending-only `propose_<operation>` tools plus four deterministic reference-resolution
-  tools, with schema/type-driven JSON decoding into the frozen E6 input contracts,
-  discriminator/context handling for pairing and E4 plan option unions, bounded
-  deterministic JSON tool results with explicit truncation metadata and retrievable full
-  results, and an offline scripted/fake provider. No confirm/execute, raw SQL, shell,
-  filesystem, network, or provider-SDK tool is exposed;
+- expose registry-derived assistant tools through `dornkirk.assistant`: 45 registered
+  operations generate 6 read-only `query_<operation>` and 37 pending-only
+  `propose_<operation>` tools plus four deterministic reference-resolution tools and two
+  immediate WESPA setup workflows (`add_player_with_wespa`, `verify_player_with_wespa`).
+  The model-facing proposal tools for `add_player` and `apply_wespa_player_record` are
+  deliberately hidden so roster changes use the WESPA-first workflows. Tool schemas use
+  schema/type-driven JSON decoding into frozen E6 input contracts, discriminator/context
+  handling for pairing and E4 plan option unions, bounded deterministic JSON results with
+  explicit truncation metadata and retrievable full results, and an offline scripted/fake
+  provider. No general confirm/execute, raw SQL, shell, filesystem, or provider-SDK tool
+  is exposed; the two workflows are the only immediate setup mutations and use the
+  read-only injected WESPA directory adapter;
 - run grounded assistant sessions through `dornkirk.assistant`: `AssistantSession` binds
   the shared `TournamentService`/`ProposalClient`, E7.2 tool runtime, fake/scripted or
   caller-supplied provider, and assistant-attributed context in a bounded non-streaming
@@ -86,8 +90,10 @@ and a single SQLite tournament file, a client can:
   clarifications/candidates, pending proposal/group IDs+previews, same-board conflict
   clarifications, and typed provider/tool/bound errors. Multiple proposal calls in one
   model turn become one E7.1 sequential group; contradictory or invalid entries are
-  withheld/reported without blocking unrelated valid items; confirmation/execution remains
-  external via `ProposalClient` and never requires another model call;
+  withheld/reported without blocking unrelated valid items; general confirmation/execution
+  remains external via `ProposalClient` and never requires another model call. The
+  WESPA-first setup add/verify workflows execute immediately with assistant attribution and
+  return completed results instead of pending proposals;
 - connect a BYOK hosted OpenAI-compatible model (including DeepSeek) through
   `dornkirk.assistant.openai_compatible` using only the standard library HTTP/JSON client
   (no mandatory provider SDK). `OpenAICompatibleConfig` / `OpenAICompatibleProvider` map
@@ -106,11 +112,13 @@ and a single SQLite tournament file, a client can:
   proposal/group contexts, engine/provider failures, and prompt injection through player/
   division data. The structured JSON summary reports scenario pass/fail, checks,
   proposal/clarification accuracy, tool-error counts, and unintended-mutation count/rate
-  (verified against tournament version/audit/clock state after assistant turns; must stay
-  zero because the model cannot confirm);
+  (verified against tournament version/audit/clock state after general assistant turns;
+  must stay zero because the model cannot confirm general proposals; WESPA setup
+  workflows are tested separately as intentional immediate mutations);
 - launch the optional Textual TUI shell (`dornkirk[tui]`, `python -m dornkirk.tui`) to
   open an existing tournament `.db`, create a basic tournament through public application
-  APIs, browse keyboard-first Roster, Pairings, Results, and Standings views by division
+  APIs (with WESPA-first roster checks when the launcher's directory client is active),
+  browse keyboard-first Roster, Pairings, Results, and Standings views by division
   and round with direct engine values, and use the fast score-entry flow (`e`/`s`) for
   record/correct/no-show/spread-correction results that commit immediately for routine
   `NONE` operations through the shared human-attributed `ProposalClient`; review pending
@@ -175,8 +183,11 @@ Remaining limitations:
   → round 0, and plan simulation derives/reuses block seeds when no fixed plan seed is
   given).
 - WESPA interchange/reporting (E9) is implemented locally: deterministic printable HTML
-  reports; read-only WESPA player lookup with cached validation provenance; explicit
-  confirmed-new/unrated handling; and preflighted `.TOU` export. WESPA does not currently
+  reports; read-only WESPA player lookup with durable validation provenance; WESPA-first
+  setup registration (unique exact matches verified automatically, unresolved/outage
+  players unverified) with a start gate requiring every player to be verified or
+  explicitly confirmed new/unrated; explicit confirmed-new handling; and preflighted
+  `.TOU` export. WESPA does not currently
   accept API submissions, so Dornkirk produces files for email and does not upload or
   record remote receipt. Simulation inspection HTML remains a test-lab artifact, not a
   final report. The optional Textual TUI shell (E8.1-E8.3) is implemented: open/create,
@@ -186,9 +197,9 @@ Remaining limitations:
   offline/provider-unavailable operation. E7.1-E7.4 are implemented: sequential groups,
   registry-derived tools with bounded results/JSON decoding, the grounded
   `AssistantSession` turn loop with scripted or provider-supplied models, and the stdlib
-  BYOK OpenAI-compatible/DeepSeek adapter plus offline/live evaluation harness.
-  Confirmation/execution remains external via the shared `ProposalClient`; the assistant
-  never confirms or executes its own work.
+  BYOK OpenAI-compatible/DeepSeek adapter plus offline/live evaluation harness. General
+  proposals still require external confirmation via the shared `ProposalClient`; only the
+  explicit WESPA-first setup add/verify workflows execute immediately.
 - Assistant hosted-provider support is non-streaming only and does not claim offline/local
   model quality or availability; no retrieval over manuals/documents, web front end,
   multi-user/server auth, streaming responses, hosted artifact service, or autonomous
@@ -324,10 +335,13 @@ focus to the shell view.
   candidates and same-board conflict claims, structured errors, and pending proposal/group
   cards/IDs with a `v` review link. Conversation history is memory-only and scoped to the
   current opened tournament; opening/closing/switching resets the bound `AssistantSession`
-  and history, and `TournamentSession.reset_conversation()` clears memory only. The
-  assistant cannot confirm/execute; no confirm/execute tool is exposed and all mutations
-  remain pending through the shared `ProposalClient` until explicit operator confirmation.
-  Provider failures/malformed responses appear gracefully as structured errors; while
+  and history, and `TournamentSession.reset_conversation()` clears memory only. General
+  assistant mutations remain pending through the shared `ProposalClient` until
+  explicit operator confirmation. The two WESPA setup workflows are the deliberate
+  exception: adding a player or verifying an existing player during setup executes
+  immediately with assistant attribution (and adds unverified on outage/ambiguity so the
+  start gate remains authoritative). No general confirm/execute tool is exposed. Provider
+  failures/malformed responses appear gracefully as structured errors; while
   unavailable, structured browsing, score entry, pending confirm/reject, and artifact
   opening continue to work.
 - **Pending proposals/groups (`v`):** lists pending single proposals and E7.1 sequential
@@ -477,6 +491,38 @@ metadata. Schema version 5 adds player validation columns and consistency trigge
 opening a v4 file migrates transactionally. `.TOU` export requires every player to be
 verified or confirmed new.
 
+### WESPA-first setup registration and start gate
+
+`dornkirk.application.registration` coordinates the read-only WESPA directory with the
+deterministic application operations. The TUI create screen and the two assistant setup
+workflows share it:
+
+- resolve an explicit WESPA id by exact lookup, or search by name and import only a
+  unique exact canonical-name match (fetching `/v2/player/{id}` and recording verified
+  provenance);
+- add the player unverified when the directory is unavailable, no exact match exists, or
+  multiple exact candidates exist; no candidate is guessed and any manually supplied
+  fields are preserved as placeholders;
+- for bulk creation, stop issuing WESPA requests after the first outage and mark the
+  remaining players unverified so setup still completes without repeated timeouts;
+- add verified players atomically through the registered `add_wespa_player` mutation
+  (`player.add_verified` audit) rather than add-then-verify.
+
+`service.add_player` remains the low-level deterministic API and callers can still create
+unverified players directly; the WESPA-first path is the default for TUI/assistant setup.
+Assistant tools `add_player_with_wespa` and `verify_player_with_wespa` execute immediately
+during setup with assistant attribution and create no pending proposal. The model-facing
+`propose_add_player` and `propose_apply_wespa_player_record` tools are hidden. Explicit
+new-player confirmation still uses the registered `mark_player_new_unrated` operation and
+remains a pending proposal in the assistant flow.
+
+Setup → in-progress is gated by `Tournament.start_issues()`: every player must be
+`verified` or `confirmed_new`, and the error lists each unverified player/division with
+the required action. This adds no schema version. Existing in-progress/completed files
+that already contain unverified players still load and operate; `.TOU` export may still
+refuse them. Simulation rosters are synthetic and explicitly confirmed new via
+`mark_player_new_unrated` before the simulation start gate.
+
 ### `.TOU` submission files
 
 `dornkirk.wespa.build_tou_export(tournament, event_date=...)` preflights and renders one
@@ -529,6 +575,8 @@ with SqliteTournamentRepository.create_file(path) as repository:
     alice = tournament.divisions[0].players[0].id
     tournament = service.add_player(division_id, PlayerDetails("Bob Example"), context=human)
     bob = tournament.divisions[0].players[1].id
+    service.mark_player_new_unrated(alice, context=human)
+    service.mark_player_new_unrated(bob, context=human)
     service.start_tournament(context=human)
     service.create_round(division_id, context=human)
     service.pair_round(
@@ -789,13 +837,14 @@ unit, CLI, and acceptance suites against temporary SQLite files.
 
 ### Registry, previews, and proposals
 
-The application package registers every current public operation and query (42 entries:
-36 mutations and 6 queries) with frozen typed input contracts, deterministic
+The application package registers every current public operation and query (45 entries:
+39 mutations and 6 queries) with frozen typed input contracts, deterministic
 JSON-compatible schemas, preconditions/error shapes, and a central confirmation policy.
 Queries and routine mutations use `ConfirmationPolicy.NONE`; deliberate operations
-(`remove_player`, `start_tournament`, `start_round`, `withdraw_player`, `repair_round`,
-`convert_game_to_bye_forfeit`, `complete_tournament`, `reopen_tournament`) require
-`ConfirmationPolicy.CONFIRM`. Reference helpers `resolve_division`/`resolve_player`
+(`apply_wespa_player_record`, `complete_tournament`, `convert_game_to_bye_forfeit`,
+`mark_player_new_unrated`, `remove_player`, `reopen_tournament`, `repair_round`,
+`start_round`, `start_tournament`, `withdraw_player`) require `ConfirmationPolicy.CONFIRM`.
+Reference helpers `resolve_division`/`resolve_player`
 return canonical IDs and raise distinct `ReferenceNotFoundError` and
 `AmbiguousReferenceError` values with structured context.
 
@@ -823,7 +872,7 @@ from dornkirk.application import (
     StartTournamentInput,
     TournamentService,
 )
-from dornkirk.domain import PlayerDetails, RulesetRef
+from dornkirk.domain import PlayerDetails, RulesetRef, WespaValidation, WespaValidationStatus
 from dornkirk.storage import SqliteTournamentRepository
 
 human = RequestContext(Actor("director", "Tournament Director"), ChangeSource.HUMAN)
@@ -848,7 +897,10 @@ with SqliteTournamentRepository.create_file(Path("/tmp/dornkirk-proposals.db")) 
             "add_player",
             AddPlayerInput(
                 division_id=division.tournament.divisions[0].id,
-                details=PlayerDetails("Alice Example"),
+                details=PlayerDetails(
+                    "Alice Example",
+                    wespa_validation=WespaValidation(status=WespaValidationStatus.CONFIRMED_NEW),
+                ),
             ),
             context=human,
         ).proposal_id
@@ -958,10 +1010,15 @@ details column.
 `dornkirk.assistant` provides a provider-independent, non-streaming chat-plus-tools
 boundary (`Provider`, `CompletionRequest`, `AssistantTurn`, `ToolCall`, `ToolDefinition`,
 `ToolResultMessage`, usage/finish metadata) with an offline `ScriptedProvider` (`FakeProvider`).
-`ToolRuntime` wraps only a `ProposalClient` with an assistant `RequestContext`; it exposes
-generated query/proposal tools and deterministic reference tools (`resolve_division`,
-`resolve_player`, `list_division_candidates`, `list_player_candidates`) and never confirms
-or executes proposals. `decode_operation_input` converts JSON tool arguments into the
+`ToolRuntime` wraps a `ProposalClient` (plus the bound service/WESPA directory for
+explicit setup workflows) with an assistant `RequestContext`; it exposes generated
+query/proposal tools, deterministic reference tools (`resolve_division`, `resolve_player`,
+`list_division_candidates`, `list_player_candidates`), and the immediate setup workflows
+`add_player_with_wespa`/`verify_player_with_wespa`. General proposal tools never confirm
+or execute proposals; only those two setup workflows mutate state directly during setup
+and use the read-only WESPA lookup boundary. The model-facing catalog hides
+`propose_add_player` and `propose_apply_wespa_player_record` so roster changes use the
+WESPA-first workflows. `decode_operation_input` converts JSON tool arguments into the
 matching E6 frozen input dataclasses, validating nested/recursive plans, enums, UUID/domain
 IDs, tuples, mappings, unions, literals, and defaults into typed
 `InvalidOperationInputError` field-path failures without side effects. Tool schemas expose
@@ -984,9 +1041,10 @@ keeps conversation history in memory only, and stores only current tournament/di
 round scope identifiers as prompt context—never a cached authoritative snapshot. Each
 turn builds stable testable system instructions (`ASSISTANT_SYSTEM_INSTRUCTIONS` /
 `build_session_instructions`), conversation history, and E7.2 tool definitions; calls the
-provider; executes read-only query/reference tools and pending-only proposal tools; appends
-bounded tool-result messages; and iterates to final assistant text or a typed structured
-failure. `SessionBounds` limits provider iterations, tool calls per iteration/total, history
+provider; executes read-only query/reference tools, pending-only general proposal tools,
+and the two immediate WESPA setup workflows; appends bounded tool-result messages; and
+iterates to final assistant text or a typed structured failure. `SessionBounds` limits
+provider iterations, tool calls per iteration/total, history
 size, and optional timeout via an injectable monotonic clock.
 
 `AssistantTurnResult` exposes final prose, full `AssistantToolExecution` records with raw
@@ -1004,11 +1062,13 @@ structured conflict clarifications before any pending group is created. A single
 call may remain a single pending proposal. Invalid JSON/unknown/confirm/execute/shell/db
 tool calls return structured errors; provider exceptions/exhaustion/malformed turns/length
 truncation and loop/tool/timeout bounds never write tournament state or execute proposals.
-Nothing in the session confirms or executes; external callers confirm pending proposals/
-groups through the shared `ProposalClient` even when the session/provider is gone, and
-pending work stays session-scoped while confirmed audit entries retain assistant
-attribution, `proposal_id`, and group metadata. No transcript persistence or schema change
-is added.
+The session never invokes general confirmation/execution; external callers confirm
+pending proposals/groups through the shared `ProposalClient` even when the session/provider
+is gone, and pending work stays session-scoped while confirmed audit entries retain
+assistant attribution, `proposal_id`, and group metadata. The deliberate exception is the
+two WESPA-first setup workflows, which call the deterministic application setup operations
+immediately and record direct assistant-attributed audit entries. No transcript persistence
+or schema change is added.
 
 ### BYOK OpenAI-compatible adapter and assistant evaluation (E7.4)
 
@@ -1045,8 +1105,10 @@ pairing proposals, unsupported/unauthorized tools, invalid arguments, stale prop
 group contexts (external mutation then rejection without replanning/writes), draft-round
 domain failure, provider unavailability, and prompt injection through player/division
 names. The harness snapshots tournament state, audit history, and clock reads around every
-assistant turn to prove unintended mutation count/rate is zero; pending proposals/groups
-and external confirmation are verified separately. The offline CLI/API
+assistant turn to prove unintended mutation count/rate is zero for general proposal
+turns; pending proposals/groups and external confirmation are verified separately, and
+the WESPA setup workflows are tested explicitly as intentional immediate mutations. The
+offline CLI/API
 (`run_offline_evaluation`, `EvaluationSummary.to_json`, `main`) emits structured JSON with
 scenario checks and metrics and returns nonzero on failure. The opt-in live API/CLI
 (`run_live_evaluation` / `--live`) runs applicable prompts against the BYOK adapter,

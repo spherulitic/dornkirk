@@ -21,10 +21,28 @@ from dornkirk.application import (
     SeededRandomOptions,
     TournamentService,
 )
-from dornkirk.domain import DivisionId, PlayerDetails, PlayerId, Round, RulesetRef, Tournament
+from dornkirk.domain import (
+    DivisionId,
+    PlayerDetails,
+    PlayerId,
+    Round,
+    RulesetRef,
+    Tournament,
+    WespaValidation,
+    WespaValidationStatus,
+)
 from dornkirk.storage import SqliteTournamentRepository, TournamentStorageError
 
 HUMAN = RequestContext(Actor("local-director", "Local Tournament Director"), ChangeSource.HUMAN)
+
+
+def _demo_player(name: str) -> PlayerDetails:
+    """Offline example players are pre-confirmed synthetic data."""
+
+    return PlayerDetails(
+        name=name,
+        wespa_validation=WespaValidation(status=WespaValidationStatus.CONFIRMED_NEW),
+    )
 
 
 def _player_id(tournament: Tournament, name: str) -> PlayerId:
@@ -85,7 +103,7 @@ def build_example(path: Path) -> int:
         for name in ("Alice Example", "Bob Example", "Cara Example", "Dan Example", "Eve Example"):
             tournament = service.add_player(
                 division_id,
-                PlayerDetails(name),
+                _demo_player(name),
                 context=HUMAN,
             )
         service.start_tournament(context=HUMAN)

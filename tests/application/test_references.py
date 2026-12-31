@@ -19,12 +19,12 @@ from dornkirk.domain import (
     Division,
     DivisionId,
     Player,
-    PlayerDetails,
     PlayerId,
     RulesetRef,
     Tournament,
     TournamentId,
 )
+from tests.support import confirmed_player
 
 
 def _uuid(value: int) -> UUID:
@@ -44,16 +44,16 @@ def _snapshot() -> Tournament:
         id=DivisionId(_uuid(1)),
         name="Open",
         players=(
-            Player(PlayerId(_uuid(101)), 1, PlayerDetails("Alice")),
-            Player(PlayerId(_uuid(102)), 2, PlayerDetails("Bob")),
+            Player(PlayerId(_uuid(101)), 1, confirmed_player("Alice")),
+            Player(PlayerId(_uuid(102)), 2, confirmed_player("Bob")),
         ),
     )
     intermediate = Division(
         id=DivisionId(_uuid(2)),
         name="Intermediate",
         players=(
-            Player(PlayerId(_uuid(201)), 1, PlayerDetails("Cara")),
-            Player(PlayerId(_uuid(202)), 2, PlayerDetails("Alice")),
+            Player(PlayerId(_uuid(201)), 1, confirmed_player("Cara")),
+            Player(PlayerId(_uuid(202)), 2, confirmed_player("Alice")),
         ),
     )
     return Tournament(

@@ -46,6 +46,7 @@ from dornkirk.storage import (
     UnsupportedSchemaError,
 )
 from dornkirk.storage.migrations import MIGRATIONS, apply_migrations
+from tests.support import confirmed_player
 
 NOW = datetime(2026, 1, 15, 9, 30, tzinfo=UTC)
 HUMAN = RequestContext(Actor("director", "Tournament Director"), ChangeSource.HUMAN)
@@ -142,7 +143,7 @@ def _provenance_tournament(provenance: PairingProvenance | None = PROVENANCE) ->
         Player(
             id=player_id,
             display_number=number,
-            details=PlayerDetails(f"Player {number}"),
+            details=confirmed_player(f"Player {number}"),
         )
         for number, player_id in enumerate(player_ids, start=1)
     )
@@ -205,37 +206,37 @@ def _build_event(service: TournamentService) -> Tournament:
 
     tournament = service.add_player(
         open_id,
-        PlayerDetails("Alice", "W1", 1800, "USA"),
+        confirmed_player("Alice", "W1", 1800, "USA"),
         display_number=1,
         context=HUMAN,
     )
     tournament = service.add_player(
         open_id,
-        PlayerDetails("Bob", "W2", 1700),
+        confirmed_player("Bob", "W2", 1700),
         display_number=3,
         context=HUMAN,
     )
     tournament = service.add_player(
         intermediate_id,
-        PlayerDetails("Cara"),
+        confirmed_player("Cara"),
         display_number=1,
         context=HUMAN,
     )
     tournament = service.add_player(
         novice_id,
-        PlayerDetails("Dana", None, None, "CAN"),
+        confirmed_player("Dana", None, None, "CAN"),
         display_number=1,
         context=HUMAN,
     )
     tournament = service.add_player(
         open_id,
-        PlayerDetails("Eve", rating=1500),
+        confirmed_player("Eve", rating=1500),
         context=ASSISTANT,
     )
     bob_id = _player_named(tournament, "Bob").id
     tournament = service.update_player(
         bob_id,
-        PlayerDetails("Bob", "W2", 1750, "GBR"),
+        confirmed_player("Bob", "W2", 1750, "GBR"),
         context=AUTOMATED,
     )
     dana_id = _player_named(tournament, "Dana").id
@@ -290,7 +291,7 @@ def _started_single_division(
     for name in players:
         tournament = service.add_player(
             division_id,
-            PlayerDetails(name),
+            confirmed_player(name),
             context=HUMAN,
         )
     return service.start_tournament(context=HUMAN), division_id
@@ -338,7 +339,7 @@ def test_complete_state_audit_and_file_round_trip(tmp_path: Path) -> None:
     ]
     assert [player.display_number for player in expected.divisions[0].players] == [1, 2]
     assert [player.display_number for player in expected.divisions[1].players] == [1, 2, 3]
-    assert _player_named(expected, "Alice").details == PlayerDetails("Alice", "W1", 1800, "USA")
+    assert _player_named(expected, "Alice").details == confirmed_player("Alice", "W1", 1800, "USA")
     assert _player_named(expected, "Cara").details.rating is None
     assert _player_named(expected, "Cara").details.country is None
     assert path.exists()
@@ -610,7 +611,7 @@ def test_database_constraints_protect_names_numbers_and_relationships(
     open_id = tournament.divisions[0].id
     service.add_player(
         open_id,
-        PlayerDetails("Alice"),
+        confirmed_player("Alice"),
         display_number=1,
         context=HUMAN,
     )
@@ -1251,7 +1252,7 @@ def test_custom_default_spreads_and_withdrawn_status_survive_reopen(
     tournament = service.add_division("Open", context=HUMAN)
     division_id = tournament.divisions[0].id
     for name in ("P1", "P2", "P3"):
-        tournament = service.add_player(division_id, PlayerDetails(name), context=HUMAN)
+        tournament = service.add_player(division_id, confirmed_player(name), context=HUMAN)
     tournament = service.start_tournament(context=HUMAN)
     p1 = _player_named(tournament, "P1").id
     p2 = _player_named(tournament, "P2").id
@@ -1304,11 +1305,11 @@ def test_multiple_divisions_independent_rounds_and_completed_tournament_round_tr
     open_id = _division_named(tournament, "Open").id
     intermediate_id = _division_named(tournament, "Intermediate").id
     for name in ("O1", "O2", "O3", "O4"):
-        tournament = service.add_player(open_id, PlayerDetails(name), context=HUMAN)
+        tournament = service.add_player(open_id, confirmed_player(name), context=HUMAN)
     for name in ("I1", "I2"):
         tournament = service.add_player(
             intermediate_id,
-            PlayerDetails(name),
+            confirmed_player(name),
             context=HUMAN,
         )
     tournament = service.start_tournament(context=HUMAN)
@@ -1780,8 +1781,8 @@ def test_database_constraints_protect_round_board_and_outcome_shapes(
     open_id = _division_named(tournament, "Open").id
     other_id = _division_named(tournament, "Other").id
     for name in ("P1", "P2", "P3", "P4"):
-        tournament = service.add_player(open_id, PlayerDetails(name), context=HUMAN)
-    tournament = service.add_player(other_id, PlayerDetails("X1"), context=HUMAN)
+        tournament = service.add_player(open_id, confirmed_player(name), context=HUMAN)
+    tournament = service.add_player(other_id, confirmed_player("X1"), context=HUMAN)
     tournament = service.start_tournament(context=HUMAN)
     p1 = _player_named(tournament, "P1").id
     p2 = _player_named(tournament, "P2").id

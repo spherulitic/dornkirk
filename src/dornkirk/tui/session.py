@@ -49,6 +49,13 @@ from dornkirk.application import (
     TournamentNotFoundError,
     TournamentService,
 )
+from dornkirk.application.protocols import Clock
+from dornkirk.application.registration import (
+    PlayerDirectory,
+    PlayerRegistrationRequest,
+    add_registered_players,
+    resolve_wespa_players,
+)
 from dornkirk.domain import (
     Board,
     ByeForfeitOutcome,
@@ -65,6 +72,7 @@ from dornkirk.domain import (
     Tournament,
     TournamentId,
     TournamentStatus,
+    WespaValidationStatus,
 )
 from dornkirk.storage import SqliteTournamentRepository, TournamentStorageError
 
@@ -1040,6 +1048,8 @@ class TournamentSession:
         assistant: AssistantStatus | None = None,
         proposal_client_factory: Callable[[TournamentService], ProposalClient] | None = None,
         artifact_opener: Callable[[Path], bool] | None = None,
+        wespa_directory: PlayerDirectory | None = None,
+        clock: Clock | None = None,
     ) -> None:
         status: AssistantStatus = DisconnectedAssistant() if assistant is None else assistant
         self._assistant: AssistantStatus = status
@@ -1056,6 +1066,8 @@ class TournamentSession:
         self._tournament: Tournament | None = None
         self._path: Path | None = None
         self._artifact_hint: Path | None = None
+        self._wespa_directory = wespa_directory
+        self._clock = clock
         self._division_index = 0
         self._round_number: int | None = None
         self._last_refresh_version: int | None = None
@@ -1213,6 +1225,7 @@ class TournamentSession:
         if gateway is None or not gateway.available:
             raise SessionError(f"Assistant unavailable: {self.assistant_status}")
         self._notify_assistant_scope()
+        version_before = None if self._tournament is None else self._tournament.state_version
         try:
             turn = gateway.send_message(message)
         except SessionError:
@@ -1232,6 +1245,27 @@ class TournamentSession:
                 f"Assistant turn complete: {turn.tool_call_count} tool call(s), "
                 f"{len(turn.query_artifacts)} query artifact(s)."
             )
+        if self._service is not None and self._tournament is not None:
+            current = self._service.get_tournament()
+            if current.state_version != version_before:
+                note = self.status_note
+                unverified = [
+                    f"{player.details.name} ({division.name})"
+                    for division in current.divisions
+                    for player in division.players
+                    if player.details.wespa_validation.status
+                    not in (
+                        WespaValidationStatus.VERIFIED,
+                        WespaValidationStatus.CONFIRMED_NEW,
+                    )
+                ]
+                if unverified:
+                    note += (
+                        " Unverified players must be resolved before start: "
+                        + ", ".join(unverified)
+                        + "."
+                    )
+                self._apply_snapshot(current, note)
         return turn
 
     def reset_conversation(self) -> None:
@@ -1440,8 +1474,8 @@ class TournamentSession:
         except Exception as exc:
             raise SessionError(f"Invalid ruleset: {exc}") from exc
         try:
-            player_details = tuple(
-                PlayerDetails(
+            requests = tuple(
+                PlayerRegistrationRequest(
                     name=entry.name,
                     wespa_id=entry.wespa_id,
                     rating=entry.rating,
@@ -1449,8 +1483,21 @@ class TournamentSession:
                 )
                 for entry in players
             )
+            # Validate the manual fields before any network or file I/O.
+            for request in requests:
+                PlayerDetails(
+                    name=request.name,
+                    wespa_id=request.wespa_id,
+                    rating=request.rating,
+                    country=request.country,
+                )
         except Exception as exc:
             raise SessionError(f"Invalid player entry: {exc}") from exc
+        resolutions = resolve_wespa_players(
+            self._wespa_directory,
+            requests,
+            clock=self._clock,
+        )
 
         repository: SqliteTournamentRepository | None = None
         created = False
@@ -1468,13 +1515,14 @@ class TournamentSession:
             )
             tournament = service.add_division(cleaned_division, context=TUI_CONTEXT)
             division_id = self._division_id_named(tournament, cleaned_division)
-            for details in player_details:
-                tournament = service.add_player(
-                    division_id,
-                    details,
-                    context=TUI_CONTEXT,
-                )
-            tournament = service.get_tournament()
+            registration = add_registered_players(
+                service,
+                division_id,
+                requests,
+                resolutions,
+                context=TUI_CONTEXT,
+            )
+            tournament = registration.tournament
         except Exception as exc:
             if repository is not None:
                 repository.close()
@@ -1491,9 +1539,25 @@ class TournamentSession:
             file_path,
             _optional_path(artifact_hint),
         )
-        self.status_note = (
-            f"Created {tournament.name!r} in {file_path} (v{tournament.state_version})."
-        )
+        verified = registration.verified_count
+        unverified_names = registration.unverified_names
+        if unverified_names:
+            self.status_note = (
+                f"Created {tournament.name!r} in {file_path} "
+                f"(v{tournament.state_version}); {verified} WESPA-verified, "
+                f"{len(unverified_names)} unverified (verify or confirm new before starting): "
+                + ", ".join(unverified_names)
+                + "."
+            )
+        elif registration.players:
+            self.status_note = (
+                f"Created {tournament.name!r} in {file_path} "
+                f"(v{tournament.state_version}); all {verified} players WESPA-verified."
+            )
+        else:
+            self.status_note = (
+                f"Created {tournament.name!r} in {file_path} (v{tournament.state_version})."
+            )
 
     @staticmethod
     def _division_id_named(tournament: Tournament, name: str) -> DivisionId:

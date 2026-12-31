@@ -290,6 +290,7 @@ def test_end_to_end_multi_policy_sqlite_run_and_determinism(tmp_path: Path) -> N
         f"sim-proposal-{index:06d}" for index in range(1, len(first.executed_proposals) + 1)
     ]
     deliberate = {
+        "mark_player_new_unrated",
         "start_tournament",
         "start_round",
         "complete_tournament",
@@ -464,9 +465,13 @@ def test_unsupported_future_strategy_reports_structured_pairing_failure() -> Non
     assert result.tournament.status is TournamentStatus.IN_PROGRESS
     assert len(result.tournament.divisions[0].rounds) == 1
     assert result.tournament.divisions[0].rounds[0].status is RoundStatus.DRAFT
-    assert len(result.audit_history) == result.tournament.state_version == 3
+    assert len(result.audit_history) == result.tournament.state_version == 7
     assert [item.operation for item in result.executed_proposals] == [
         "prepare_tournament",
+        "mark_player_new_unrated",
+        "mark_player_new_unrated",
+        "mark_player_new_unrated",
+        "mark_player_new_unrated",
         "start_tournament",
         "create_round",
     ]
@@ -743,6 +748,10 @@ def test_deliberate_operations_use_auto_confirm_handler_policy(
     result = run_simulation(plan, scenario)
     assert result.ok
     assert seen == [
+        ("mark_player_new_unrated", ConfirmationPolicy.CONFIRM),
+        ("mark_player_new_unrated", ConfirmationPolicy.CONFIRM),
+        ("mark_player_new_unrated", ConfirmationPolicy.CONFIRM),
+        ("mark_player_new_unrated", ConfirmationPolicy.CONFIRM),
         ("start_tournament", ConfirmationPolicy.CONFIRM),
         ("start_round", ConfirmationPolicy.CONFIRM),
         ("complete_tournament", ConfirmationPolicy.CONFIRM),

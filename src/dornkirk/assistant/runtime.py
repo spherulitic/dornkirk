@@ -1,11 +1,14 @@
 """Tool execution runtime over ProposalClient with bounded model results.
 
-The runtime exposes only query, reference, and pending-proposal creation tools.
-It never calls confirmation/execution methods on :class:`ProposalClient`, never
-reads or writes SQLite directly, and never offers shell/filesystem/network
-access. Every execution result keeps the raw structured engine result and the
-unbounded JSON payload for callers/TUI alongside a bounded model payload with
-explicit truncation metadata and a retrievable full-result handle.
+The runtime exposes query, reference, and pending-proposal creation tools plus
+two explicit WESPA-first setup workflows (add/verify player). General proposal
+paths never call confirmation/execution methods on :class:`ProposalClient`; the
+workflows execute setup mutations directly through the application registration
+boundary with an injected read-only WESPA directory. No raw SQL or shell/
+filesystem access is offered. Every execution result keeps the raw structured
+engine result and the unbounded JSON payload for callers/TUI alongside a bounded
+model payload with explicit truncation metadata and a retrievable full-result
+handle.
 """
 
 from __future__ import annotations
@@ -29,14 +32,25 @@ from dornkirk.application.proposals import (
     ProposalClient,
     ProposalGroup,
 )
+from dornkirk.application.protocols import Clock
 from dornkirk.application.references import (
     division_candidates,
     player_candidates,
     resolve_division,
     resolve_player,
 )
+from dornkirk.application.registration import (
+    PlayerDirectory,
+    PlayerRegistrationOutcome,
+    PlayerRegistrationRequest,
+    PlayerVerificationOutcome,
+    add_registered_players,
+    resolve_wespa_players,
+    verify_registered_player,
+)
 from dornkirk.application.registry import GetTournamentInput
 from dornkirk.application.schemas import JsonObject, JsonValue
+from dornkirk.application.service import TournamentService
 from dornkirk.assistant.bounding import BoundedJson, BoundsConfig, bound_json
 from dornkirk.assistant.decoding import (
     decode_operation_input,
@@ -57,15 +71,19 @@ from dornkirk.assistant.serialization import (
     to_json_value,
 )
 from dornkirk.assistant.tools import (
+    ADD_PLAYER_WITH_WESPA_TOOL,
     LIST_DIVISION_CANDIDATES_TOOL,
     LIST_PLAYER_CANDIDATES_TOOL,
     RESOLVE_DIVISION_TOOL,
     RESOLVE_PLAYER_TOOL,
+    VERIFY_PLAYER_WITH_WESPA_TOOL,
+    AddPlayerWithWespaInput,
     ListDivisionCandidatesInput,
     ListPlayerCandidatesInput,
     ResolveDivisionToolInput,
     ResolvePlayerToolInput,
     ToolCatalog,
+    VerifyPlayerWithWespaInput,
 )
 from dornkirk.domain import DomainError, Player, Tournament
 from dornkirk.domain.errors import NotFoundError
@@ -156,6 +174,28 @@ def _resolution_failure_json(error: ReferenceResolutionError) -> JsonObject:
     }
 
 
+def _registration_outcome_json(outcome: PlayerRegistrationOutcome) -> JsonObject:
+    return {
+        "tournament_id": str(outcome.tournament.id),
+        "state_version": outcome.tournament.state_version,
+        "api_unavailable": outcome.api_unavailable,
+        "verified_count": outcome.verified_count,
+        "unverified_names": list(outcome.unverified_names),
+        "players": to_json_value(outcome.players),
+    }
+
+
+def _verification_outcome_json(outcome: PlayerVerificationOutcome) -> JsonObject:
+    resolution = outcome.resolution
+    return {
+        "tournament_id": str(outcome.tournament.id),
+        "state_version": outcome.tournament.state_version,
+        "player_id": str(outcome.player_id),
+        "verified": outcome.verified,
+        "resolution": to_json_value(resolution),
+    }
+
+
 class ToolRuntime:
     """Execute generated/query/reference tools with assistant attribution."""
 
@@ -164,6 +204,9 @@ class ToolRuntime:
         client: ProposalClient,
         context: RequestContext,
         *,
+        service: TournamentService | None = None,
+        wespa_directory: PlayerDirectory | None = None,
+        clock: Clock | None = None,
         catalog: ToolCatalog | None = None,
         bounds: BoundsConfig | None = None,
     ) -> None:
@@ -172,6 +215,9 @@ class ToolRuntime:
                 "assistant ToolRuntime requires RequestContext source ChangeSource.ASSISTANT"
             )
         self._client = client
+        self._service = service
+        self._wespa_directory = wespa_directory
+        self._clock = clock
         self._context = context
         self._catalog = ToolCatalog.from_registry() if catalog is None else catalog
         self._bounds = BoundsConfig() if bounds is None else bounds
@@ -220,6 +266,8 @@ class ToolRuntime:
                 return self._execute_query(tool, arguments)
             if tool.kind is ToolKind.PROPOSAL:
                 return self._execute_proposal(tool, arguments)
+            if tool.kind is ToolKind.WORKFLOW:
+                return self._execute_workflow(tool, arguments)
             return self._execute_reference(tool, arguments)
         except _EXPECTED_ERRORS as error:
             return self._finish_error(tool_name, error, operation=tool.operation)
@@ -269,6 +317,72 @@ class ToolRuntime:
         )
         content = proposal_preview_to_json(proposal.preview)
         return self._finish_success(tool.name, proposal, content)
+
+    # ------------------------------------------------------------------
+    # Immediate setup workflows
+    # ------------------------------------------------------------------
+    def _execute_workflow(
+        self,
+        tool: ToolDefinition,
+        arguments: str | Mapping[str, object] | None,
+    ) -> ToolExecutionResult:
+        raw = parse_json_arguments(tool.name, arguments if arguments is not None else "{}")
+        if tool.name == ADD_PLAYER_WITH_WESPA_TOOL:
+            decoded = decode_value(AddPlayerWithWespaInput, raw, operation=tool.name)
+            if not isinstance(decoded, AddPlayerWithWespaInput):
+                raise TypeError("workflow decoder returned an unexpected input")
+            if self._service is None:
+                raise InvalidOperationInputError(
+                    tool.name,
+                    "WESPA player registration requires a bound tournament service",
+                )
+            request = PlayerRegistrationRequest(
+                name=decoded.name,
+                wespa_id=decoded.wespa_id,
+                rating=decoded.rating,
+                country=decoded.country,
+                display_number=decoded.display_number,
+            )
+            resolutions = resolve_wespa_players(
+                self._wespa_directory,
+                (request,),
+                clock=self._clock,
+            )
+            outcome = add_registered_players(
+                self._service,
+                decoded.division_id,
+                (request,),
+                resolutions,
+                context=self._context,
+            )
+            return self._finish_success(
+                tool.name,
+                outcome,
+                _registration_outcome_json(outcome),
+            )
+        if tool.name == VERIFY_PLAYER_WITH_WESPA_TOOL:
+            decoded = decode_value(VerifyPlayerWithWespaInput, raw, operation=tool.name)
+            if not isinstance(decoded, VerifyPlayerWithWespaInput):
+                raise TypeError("workflow decoder returned an unexpected input")
+            if self._service is None:
+                raise InvalidOperationInputError(
+                    tool.name,
+                    "WESPA player verification requires a bound tournament service",
+                )
+            verification = verify_registered_player(
+                self._service,
+                decoded.player_id,
+                self._wespa_directory,
+                context=self._context,
+                wespa_id=decoded.wespa_id,
+                clock=self._clock,
+            )
+            return self._finish_success(
+                tool.name,
+                verification,
+                _verification_outcome_json(verification),
+            )
+        raise InvalidOperationInputError(tool.name, f"unknown workflow tool {tool.name!r}")
 
     # ------------------------------------------------------------------
     # Reference tools

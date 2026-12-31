@@ -546,11 +546,27 @@ class Tournament:
         )
         return self._replace_division(division_index, updated)
 
+    def start_issues(self) -> tuple[str, ...]:
+        """Return all reasons the setup-stage tournament cannot start yet."""
+
+        issues = list(self.readiness_issues())
+        for division in self.divisions:
+            for player in division.players:
+                status = player.details.wespa_validation.status
+                if status in (WespaValidationStatus.VERIFIED, WespaValidationStatus.CONFIRMED_NEW):
+                    continue
+                issues.append(
+                    f"player '{player.details.name}' in division '{division.name}' is "
+                    "unverified; verify against WESPA or explicitly confirm the player as "
+                    "new/unrated before starting"
+                )
+        return tuple(issues)
+
     def start(self) -> "Tournament":
         """Move a ready tournament from setup to in progress."""
         if self.status is not TournamentStatus.SETUP:
             raise InvalidTransitionError("start the tournament", self.status.value)
-        issues = self.readiness_issues()
+        issues = self.start_issues()
         if issues:
             raise TournamentNotReadyError(issues)
         return replace(

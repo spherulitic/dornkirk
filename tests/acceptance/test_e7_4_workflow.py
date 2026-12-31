@@ -219,6 +219,9 @@ def test_e7_4_byok_provider_boundary_e2e_sqlite_confirmation_and_copy_reopen(
         assert prepared.state_version == 1
         assert prepared.audit_entry is not None
         assert prepared.audit_entry.operation == "tournament.prepare"
+        for division in service.get_tournament().divisions:
+            for player in division.players:
+                service.mark_player_new_unrated(player.id, context=HUMAN)
         service.start_tournament(context=HUMAN)
         tournament = service.get_tournament()
         division = tournament.divisions[0]

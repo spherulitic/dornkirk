@@ -44,8 +44,8 @@ FORBIDDEN_FRAGMENTS = (
 def test_catalog_generates_query_and_proposal_tool_per_registry_entry() -> None:
     catalog = default_tool_catalog()
     entries_by_name = {entry.name: entry for entry in OPERATION_REGISTRY}
-    assert len(entries_by_name) == 44
-    assert len(catalog) == 44 + 4
+    assert len(entries_by_name) == 45
+    assert len(catalog) == 45 + 4
     assert catalog.names() == tuple(sorted(catalog.names()))
     assert catalog == ToolCatalog.from_registry()
     assert catalog == default_tool_catalog()
@@ -74,8 +74,10 @@ def test_catalog_generates_query_and_proposal_tool_per_registry_entry() -> None:
             assert entry.description in tool.description
             assert "never confirms or executes" in tool.description
             assert entry.confirmation_policy.value in tool.description
+        elif tool.kind is ToolKind.REFERENCE:
+            assert tool.operation is None
         else:
-            assert tool.kind is ToolKind.REFERENCE
+            assert tool.kind is ToolKind.WORKFLOW
             assert tool.operation is None
 
     assert query_names == {
@@ -87,6 +89,7 @@ def test_catalog_generates_query_and_proposal_tool_per_registry_entry() -> None:
         proposal_tool_name(entry.name)
         for entry in OPERATION_REGISTRY
         if entry.kind is OperationKind.MUTATION
+        and entry.name not in {"add_player", "apply_wespa_player_record"}
     }
     assert catalog.list_tools(ToolKind.REFERENCE)
     assert {tool.name for tool in catalog.list_tools(ToolKind.REFERENCE)} == {
@@ -96,7 +99,8 @@ def test_catalog_generates_query_and_proposal_tool_per_registry_entry() -> None:
         LIST_PLAYER_CANDIDATES_TOOL,
     }
     assert len(catalog.list_tools(ToolKind.QUERY)) == 6
-    assert len(catalog.list_tools(ToolKind.PROPOSAL)) == 38
+    assert len(catalog.list_tools(ToolKind.PROPOSAL)) == 37
+    assert len(catalog.list_tools(ToolKind.WORKFLOW)) == 2
 
 
 def test_tool_descriptions_schemas_and_order_are_deterministic_and_registry_driven() -> None:

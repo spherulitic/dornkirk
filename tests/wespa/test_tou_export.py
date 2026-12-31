@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, date, datetime
 
 import pytest
@@ -20,6 +21,7 @@ from dornkirk.domain import (
     PlayerId,
     RulesetRef,
     Tournament,
+    WespaValidation,
 )
 from dornkirk.wespa import (
     TouExportError,
@@ -195,13 +197,33 @@ def test_makeup_game_fills_original_round_even_after_later_round_entry() -> None
 
 
 def test_tou_preflight_requires_verified_or_confirmed_players_and_complete_rounds() -> None:
-    service, division_id, player_ids = _setup_service(verified=False)
+    service, division_id, player_ids = _setup_service()
     service.start_tournament(context=HUMAN)
     _pair_two_boards(service, division_id, player_ids)
     service.start_round(division_id, 1, context=HUMAN)
     service.record_game_result(division_id, 1, 1, 450, 400, context=HUMAN)
     service.record_no_show(division_id, 1, 2, player_ids[3], context=HUMAN)
-    tournament = service.complete_tournament(context=HUMAN)
+    completed = service.complete_tournament(context=HUMAN)
+    # Simulate a legacy in-progress/completed file that predates the start gate.
+    tournament = replace(
+        completed,
+        divisions=tuple(
+            replace(
+                division,
+                players=tuple(
+                    replace(
+                        player,
+                        details=replace(
+                            player.details,
+                            wespa_validation=WespaValidation(),
+                        ),
+                    )
+                    for player in division.players
+                ),
+            )
+            for division in completed.divisions
+        ),
+    )
     with pytest.raises(TouExportError) as error:
         build_tou_export(tournament, event_date=EVENT_DATE)
     assert any("unverified" in issue for issue in error.value.issues)

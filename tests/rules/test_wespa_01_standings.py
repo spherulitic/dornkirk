@@ -8,7 +8,6 @@ from dornkirk.domain import (
     DivisionId,
     DivisionNotFoundError,
     DomainError,
-    PlayerDetails,
     PlayerId,
     PlayerStatus,
     RulesetRef,
@@ -28,6 +27,7 @@ from dornkirk.rules import (
     get_profile,
     registered_rulesets,
 )
+from tests.support import confirmed_player
 
 TOURNAMENT_ID = TournamentId(UUID(int=1))
 DIV_A = DivisionId(UUID(int=2))
@@ -68,7 +68,7 @@ def _started_tournament(
             division_id,
             PLAYERS[index],
             index + 1,
-            PlayerDetails(f"Player {index + 1}"),
+            confirmed_player(f"Player {index + 1}"),
         )
     return tournament.start()
 
@@ -449,9 +449,9 @@ def test_display_number_orders_tied_rows_without_breaking_their_rank() -> None:
         ruleset=WESPA_0_1,
         planned_rounds=3,
     ).add_division(DIV_A, "Open")
-    tournament = tournament.add_player(DIV_A, P1, 3, PlayerDetails("Alice"))
-    tournament = tournament.add_player(DIV_A, P2, 1, PlayerDetails("Zoe"))
-    tournament = tournament.add_player(DIV_A, P3, 2, PlayerDetails("Bob"))
+    tournament = tournament.add_player(DIV_A, P1, 3, confirmed_player("Alice"))
+    tournament = tournament.add_player(DIV_A, P2, 1, confirmed_player("Zoe"))
+    tournament = tournament.add_player(DIV_A, P3, 2, confirmed_player("Bob"))
     tournament = tournament.start()
 
     standings = calculate_standings(tournament, DIV_A)
@@ -477,7 +477,7 @@ def test_multiple_divisions_have_independent_standings() -> None:
     ):
         for number, player_id in enumerate(players, start=1):
             tournament = tournament.add_player(
-                division_id, player_id, number, PlayerDetails(f"{name} {number}")
+                division_id, player_id, number, confirmed_player(f"{name} {number}")
             )
     tournament = tournament.start()
 
