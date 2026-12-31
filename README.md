@@ -12,17 +12,23 @@ details; deeper technical material is in
 
 ## Quick start: run your first tournament
 
-You do not need to know how to program. You need a terminal window and the Dornkirk
-folder.
+You do not need to know how to program. You need a terminal window, Git, and an internet
+connection for the first-time setup. Dornkirk is not yet distributed as a standalone
+installer or published package, so you run it from a local copy of its repository.
 
-### 1. Install Dornkirk once
+### 1. Get Dornkirk and install it once
 
-Install [uv](https://docs.astral.sh/uv/) (the Python tool Dornkirk uses). Then open a
-terminal in the Dornkirk folder and run:
+Install [uv](https://docs.astral.sh/uv/) (the Python tool Dornkirk uses) and
+[Git](https://git-scm.com/downloads). Then open a terminal and run:
 
 ```sh
+git clone https://github.com/spherulitic/dornkirk.git
+cd dornkirk
 uv sync --extra tui
 ```
+
+This downloads the project, enters its folder, and installs Dornkirk and its terminal
+interface. Keep using this terminal and folder for the commands below.
 
 ### 2. (Recommended) connect the assistant
 
@@ -436,3 +442,12 @@ uv run python -m dornkirk.cli batch examples/lab_plan.toml examples/lab_scenario
 
 Dornkirk is licensed under the GNU General Public License v3.0 only. See
 [LICENSE](LICENSE).
+
+## About the name
+
+Dornkirk is named after Emperor Dornkirk, the ruler of the Zaibach Empire and the
+principal antagonist of *The Vision of Escaflowne*. A brilliant, centuries-old scientist
+— ultimately revealed to have begun life on Earth as the scientist Isaac — he builds the
+Fate Alteration Engine in an attempt to bring all of destiny under his control. The
+project borrows his name as a nod to his grand, calculating designs on fate, while
+keeping the engine firmly in the tournament director's hands.
