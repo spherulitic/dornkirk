@@ -42,6 +42,18 @@ public application API and a single SQLite tournament file, a client can:
   monotonic state version, including pairing strategy/ruleset/seed metadata and a
   SHA-256 digest of the canonical pairing input snapshot, while rejected operations leave
   state, version, and audit history unchanged;
+- drive the same application surface through the typed operation/query registry and
+  deterministic JSON schemas, with confirmation-policy metadata (`NONE` or `CONFIRM`),
+  human-reference resolution helpers that distinguish not-found from ambiguous
+  references, and side-effect-free mutation previews/plans from `OperationDispatcher`;
+- create, preview, confirm, and execute single-operation proposals through
+  `ProposalClient`: routine `NONE` proposals execute without a handler, deliberate
+  `CONFIRM` proposals require an explicit handler, and reusable auto-confirming/denying
+  handlers let non-LLM clients and a future automated runner share the same contract;
+- enforce exact preview execution, stale-proposal rejection without writes or clock
+  reads, and at-most-once session idempotency (repeated confirmation returns the original
+  result/version with `already_executed=True`), while proposal-executed audit entries
+  record bound actor/source and structured `proposal_id` details;
 - close, copy, and reopen the SQLite tournament file without losing tournament state,
   pairing provenance, standings inputs, or audit history.
 
@@ -52,6 +64,8 @@ Remaining limitations:
   explicitly before pairing; Dornkirk never re-pairs automatically after withdrawals,
   corrections, repairs, or other event-day changes.
 - Reports, simulation tools, the TUI, and the LLM/assistant interface are not implemented.
+  The auto-confirm confirmation handler is the runner-facing mechanism for future
+  automated execution, but the E4 simulation runner itself is not implemented.
 - Ratings are not calculated, persisted as results, or submitted to WESPA; roster ratings
   are informational only. Prize rankings are not implemented, and standings are derived
   on demand rather than stored.
@@ -174,6 +188,106 @@ results raise `PairingError` with structured `diagnostics` (stable `DiagnosticCo
 and context) for later explanation. Failed attempts write no plan, save, version increment,
 audit entry, or provenance. WESPA Swiss pairing remains unimplemented.
 
+### Registry, previews, and proposals
+
+The application package registers every current public operation and query (40 entries:
+35 mutations and 5 queries) with frozen typed input contracts, deterministic
+JSON-compatible schemas, preconditions/error shapes, and a central confirmation policy.
+Queries and routine mutations use `ConfirmationPolicy.NONE`; deliberate operations
+(`remove_player`, `start_tournament`, `start_round`, `withdraw_player`, `repair_round`,
+`convert_game_to_bye_forfeit`, `complete_tournament`, `reopen_tournament`) require
+`ConfirmationPolicy.CONFIRM`. Reference helpers `resolve_division`/`resolve_player`
+return canonical IDs and raise distinct `ReferenceNotFoundError` and
+`AmbiguousReferenceError` values with structured context.
+
+`OperationDispatcher.preview(operation, input)` plans a registered mutation purely and
+returns an immutable `MutationPlan` (target snapshot, base state/version, structured
+change details, policy) without writing, auditing, incrementing versions, or reading the
+clock. `OperationDispatcher.apply(plan, context)` commits that exact plan only if the
+repository still matches its base state, reusing previewed IDs; `query(...)` dispatches
+read-only queries with no persistent side effects.
+
+`ProposalClient` builds a session-scoped proposal lifecycle on top of that dispatcher:
+
+```python
+from pathlib import Path
+from dornkirk.application import (
+    Actor,
+    AddDivisionInput,
+    AutoConfirmHandler,
+    ChangeSource,
+    CreateTournamentInput,
+    DenyConfirmationHandler,
+    ProposalClient,
+    RequestContext,
+    StartTournamentInput,
+    TournamentService,
+)
+from dornkirk.domain import RulesetRef
+from dornkirk.storage import SqliteTournamentRepository
+
+human = RequestContext(Actor("director", "Tournament Director"), ChangeSource.HUMAN)
+with SqliteTournamentRepository.create_file(Path("/tmp/dornkirk-proposals.db")) as repo:
+    client = ProposalClient(TournamentService(repo))
+    created = client.create_proposal(
+        "create_tournament",
+        CreateTournamentInput(
+            name="Club Championship",
+            ruleset=RulesetRef("wespa", "0.1"),
+            planned_rounds=1,
+        ),
+        context=human,
+    )
+    preview = client.preview(created.proposal_id)  # no writes or clock reads
+    routine = client.execute(created.proposal_id)  # policy NONE: no handler needed
+    client.execute(
+        client.create_proposal("add_division", AddDivisionInput("Open"), context=human).proposal_id
+    )
+    deliberate = client.create_proposal("start_tournament", StartTournamentInput(), context=human)
+    # Denial raises ConfirmationDeniedError and writes nothing:
+    # client.execute(deliberate.proposal_id, handler=DenyConfirmationHandler())
+    result = client.execute(deliberate.proposal_id, handler=AutoConfirmHandler())
+    repeat = client.confirm(deliberate.proposal_id, handler=AutoConfirmHandler())
+    assert repeat.already_executed and repeat.state_version == result.state_version
+```
+
+`create_proposal(operation, arguments, *, context)` binds a stable proposal identity
+(injectable `proposal_id_factory`, UUID4 strings by default), actor/source context,
+typed arguments, registry policy, base state, and the E6.2 plan/preview. Inspect the
+structured `ProposalPreview` with `preview(proposal_id)`. `execute(proposal_id, *,
+handler=None)` and its `confirm` synonym enforce the registry policy centrally:
+
+- `NONE` proposals execute without invoking a handler, even if one is supplied.
+- `CONFIRM` proposals require an approving `ConfirmationHandler`; a missing handler
+  raises `ConfirmationRequiredError` and denial raises `ConfirmationDeniedError`, both
+  leaving state, version, audit history, and clock untouched. A denied proposal remains
+  unexecuted and can be approved later if state is still valid.
+- `AutoConfirmHandler` (alias `AlwaysConfirmHandler`) approves previews and is the
+  runner-facing mechanism for automated clients using `ChangeSource.AUTOMATED`;
+  `DenyConfirmationHandler` always denies. Tests and interactive clients can implement
+  the protocol directly.
+
+Execution applies the exact stored `MutationPlan` (never re-planning or reallocating IDs)
+after verifying the repository still matches the proposal's base snapshot/version; any
+intervening change raises `StaleProposalError` with base/current context and no writes or
+clock reads. An initial `create_tournament` proposal becomes stale if the repository is
+no longer empty. Executed proposals are recorded in memory for the session: repeating
+`execute`/`confirm` returns a `ProposalExecutionResult` with `already_executed=True` and
+the original tournament/version/audit entry, without another mutation, audit entry, or
+clock read, and checks idempotency before invoking any handler. Proposals are
+session-scoped and require no schema migration; after a restart old proposal IDs are
+unknown to the new client, while replaying an old plan against advanced state is still
+rejected as stale. Proposal-executed mutations append structured `proposal_id` details
+to the existing audit details JSON and record the proposal's bound actor/source; direct
+`TournamentService` calls remain unchanged and carry no proposal id. Failed operations
+stay distinct: `UnknownOperationError`, `InvalidOperationInputError`,
+`AmbiguousReferenceError`/`ReferenceNotFoundError`, `UnknownProposalError`,
+`StaleProposalError`, `ConfirmationRequiredError`/`ConfirmationDeniedError`, domain
+errors, and `PairingError` diagnostics are not flattened into generic strings.
+
+No schema migration is needed for E6 proposals: the SQLite schema remains version 3 and
+proposal identity lives in the existing audit details column.
+
 Runnable examples:
 
 - [examples/headless_setup.py](examples/headless_setup.py) creates and starts a small
@@ -208,8 +322,9 @@ cleanly closed tournament is one portable file that can be copied and reopened; 
 writes roll back both state and audit entry, and saves against a stale state version are
 refused.
 
-The examples and the end-to-end E1 setup, E2 tournament, and E3 pairing workflows are
-exercised by the test suite, including a persisted pairing acceptance scenario.
+The examples and the end-to-end E1 setup, E2 tournament, E3 pairing, and E6
+proposal/confirmation workflows are exercised by the test suite, including persisted
+acceptance scenarios using real SQLite files.
 
 ## Architecture
 

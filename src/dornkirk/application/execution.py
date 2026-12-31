@@ -25,7 +25,7 @@ import types
 import typing
 import uuid
 
-from dornkirk.application.audit import AuditEntry, RequestContext
+from dornkirk.application.audit import AuditDetails, AuditEntry, RequestContext
 from dornkirk.application.errors import InvalidOperationInputError, UnknownOperationError
 from dornkirk.application.planning import MutationPlan
 from dornkirk.application.registry import (
@@ -223,17 +223,24 @@ class OperationDispatcher:
         validated = validate_operation_input(entry, arguments)
         return self._service._plan_for(entry.name, validated)
 
-    def apply(self, plan: MutationPlan, context: RequestContext) -> Tournament:
+    def apply(
+        self,
+        plan: MutationPlan,
+        context: RequestContext,
+        *,
+        extra_details: AuditDetails = (),
+    ) -> Tournament:
         """Commit a previously previewed plan against its captured base state.
 
-        Rejects stale plans without writing anything and assigns the audit timestamp
-        only at commit.
+        Optional ``extra_details`` append session attribution (for example a proposal
+        identity) to the audit entry. Rejects stale plans without writing anything and
+        assigns the audit timestamp only at commit.
         """
         if not isinstance(plan, MutationPlan):
             raise InvalidOperationInputError(
                 "<plan>", f"expected MutationPlan, got {type(plan).__name__}"
             )
-        return self._service._commit_plan(plan, context)
+        return self._service._commit_plan(plan, context, extra_details=extra_details)
 
     def query(self, operation: str, arguments: object) -> QueryResult:
         """Dispatch a registered query without persistence, audit, or clock effects."""

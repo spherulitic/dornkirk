@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 
-from dornkirk.application.audit import AuditEntry, RequestContext
+from dornkirk.application.audit import AuditDetails, AuditEntry, RequestContext
 from dornkirk.application.errors import TournamentNotFoundError
 from dornkirk.application.pairing import PairingOptions
 from dornkirk.application.planning import (
@@ -749,10 +749,17 @@ class TournamentService:
             id_generator=self._id_generator,
         )
 
-    def _commit_plan(self, plan: MutationPlan, context: RequestContext) -> Tournament:
+    def _commit_plan(
+        self,
+        plan: MutationPlan,
+        context: RequestContext,
+        *,
+        extra_details: AuditDetails = (),
+    ) -> Tournament:
         return commit_mutation_plan(
             plan,
             repository=self._repository,
             clock=self._clock,
             context=context,
+            extra_details=extra_details,
         )

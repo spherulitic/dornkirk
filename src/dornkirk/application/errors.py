@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
-from dornkirk.domain.ids import DivisionId, PlayerId
+from dornkirk.domain.ids import DivisionId, PlayerId, TournamentId
 from dornkirk.pairing import Diagnostic
 
 
@@ -153,4 +153,76 @@ class ReferenceNotFoundError(ReferenceResolutionError):
             f"No {kind.value} matches reference {query!r}.",
             kind=kind,
             query=query,
+        )
+
+
+class ProposalError(ApplicationError):
+    """Base class for proposal lifecycle and confirmation failures."""
+
+
+class UnknownProposalError(ProposalError):
+    """No proposal with the requested identity exists in this client session."""
+
+    def __init__(self, proposal_id: str) -> None:
+        self.proposal_id = proposal_id
+        super().__init__(f"Unknown proposal {proposal_id!r} in this client session.")
+
+
+class StaleProposalError(ProposalError):
+    """The repository changed after a proposal was prepared."""
+
+    def __init__(
+        self,
+        proposal_id: str,
+        operation: str,
+        *,
+        base_state_version: int | None,
+        current_state_version: int | None,
+        base_tournament_id: TournamentId | None = None,
+        current_tournament_id: TournamentId | None = None,
+    ) -> None:
+        self.proposal_id = proposal_id
+        self.operation = operation
+        self.base_state_version = base_state_version
+        self.current_state_version = current_state_version
+        self.base_tournament_id = base_tournament_id
+        self.current_tournament_id = current_tournament_id
+        if base_state_version is None:
+            base_label = "the empty repository"
+        else:
+            base_label = f"version {base_state_version}"
+            if base_tournament_id is not None:
+                base_label += f" of tournament {base_tournament_id}"
+        if current_state_version is None:
+            current_label = "the empty repository"
+        else:
+            current_label = f"version {current_state_version}"
+            if current_tournament_id is not None:
+                current_label += f" of tournament {current_tournament_id}"
+        super().__init__(
+            f"Proposal {proposal_id!r} for operation {operation!r} was prepared against "
+            f"{base_label}, but the repository is now at {current_label}."
+        )
+
+
+class ConfirmationRequiredError(ProposalError):
+    """A deliberate-confirmation proposal was executed without a handler."""
+
+    def __init__(self, proposal_id: str, operation: str) -> None:
+        self.proposal_id = proposal_id
+        self.operation = operation
+        super().__init__(
+            f"Proposal {proposal_id!r} for operation {operation!r} requires an explicit "
+            "confirmation handler."
+        )
+
+
+class ConfirmationDeniedError(ProposalError):
+    """A confirmation handler rejected a proposal."""
+
+    def __init__(self, proposal_id: str, operation: str) -> None:
+        self.proposal_id = proposal_id
+        self.operation = operation
+        super().__init__(
+            f"Confirmation denied for proposal {proposal_id!r} for operation {operation!r}."
         )
