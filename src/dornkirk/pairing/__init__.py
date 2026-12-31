@@ -1,8 +1,9 @@
-"""Self-contained pure pairing contracts, validation, and baseline strategies."""
+"""Self-contained pure pairing contracts, validation, and built-in strategies."""
 
 from dornkirk.pairing.diagnostics import Diagnostic, DiagnosticCode, DiagnosticValue
 from dornkirk.pairing.models import (
     DivisionId,
+    KingOfTheHillOptions,
     ManualBoard,
     ManualOptions,
     PairingFailure,
@@ -13,15 +14,22 @@ from dornkirk.pairing.models import (
     PairingResult,
     PlayerHistory,
     PlayerId,
+    QueenOfTheHillOptions,
     ResultBoard,
     RoundRobinOptions,
     RulesetRef,
     SeededRandomOptions,
     StrategyRef,
+    TraceEvent,
+    TraceEventKind,
+    TraceValue,
+    trace_event,
 )
-from dornkirk.pairing.serialization import serialize_request
+from dornkirk.pairing.serialization import serialize_request, serialize_trace
 from dornkirk.pairing.strategies import (
+    KING_OF_THE_HILL_STRATEGY,
     MANUAL_STRATEGY,
+    QUEEN_OF_THE_HILL_STRATEGY,
     ROUND_ROBIN_STRATEGY,
     SEEDED_RANDOM_STRATEGY,
     PairingStrategy,
@@ -35,13 +43,16 @@ from dornkirk.pairing.validation import (
 )
 
 __all__ = [
+    "KING_OF_THE_HILL_STRATEGY",
     "MANUAL_STRATEGY",
+    "QUEEN_OF_THE_HILL_STRATEGY",
     "ROUND_ROBIN_STRATEGY",
     "SEEDED_RANDOM_STRATEGY",
     "Diagnostic",
     "DiagnosticCode",
     "DiagnosticValue",
     "DivisionId",
+    "KingOfTheHillOptions",
     "ManualBoard",
     "ManualOptions",
     "PairingFailure",
@@ -53,14 +64,20 @@ __all__ = [
     "PairingStrategy",
     "PlayerHistory",
     "PlayerId",
+    "QueenOfTheHillOptions",
     "ResultBoard",
     "RoundRobinOptions",
     "RulesetRef",
     "SeededRandomOptions",
     "StrategyRef",
+    "TraceEvent",
+    "TraceEventKind",
+    "TraceValue",
     "pair",
     "registered_strategies",
     "serialize_request",
+    "serialize_trace",
+    "trace_event",
     "validate_pairing",
     "validate_request",
     "validate_result",

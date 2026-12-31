@@ -1,16 +1,19 @@
 """Canonical deterministic serialization of pairing requests."""
 
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 
 from dornkirk.pairing.models import (
+    KingOfTheHillOptions,
     ManualOptions,
     PairingOptions,
     PairingPlayer,
     PairingRequest,
     PlayerHistory,
+    QueenOfTheHillOptions,
     RoundRobinOptions,
     SeededRandomOptions,
+    TraceEvent,
 )
 
 type JsonValue = str | int | bool | tuple["JsonValue", ...] | Mapping[str, "JsonValue"] | None
@@ -34,6 +37,7 @@ def _history_to_dict(history: PlayerHistory) -> dict[str, JsonValue]:
         "previous_opponents": tuple(sorted(history.previous_opponents)),
         "first_player_count": history.first_player_count,
         "second_player_count": history.second_player_count,
+        "last_round_opponent": history.last_round_opponent,
     }
 
 
@@ -54,16 +58,21 @@ def _options_to_dict(options: PairingOptions) -> dict[str, JsonValue]:
         return {"kind": "seeded_random"}
     if isinstance(options, RoundRobinOptions):
         return {"kind": "round_robin"}
+    if isinstance(options, KingOfTheHillOptions):
+        return {"kind": "king_of_the_hill"}
+    if isinstance(options, QueenOfTheHillOptions):
+        return {"kind": "queen_of_the_hill"}
     raise TypeError(f"Unsupported pairing options type: {type(options).__name__}")
 
 
 def request_to_canonical_dict(request: PairingRequest) -> dict[str, JsonValue]:
     """Return a canonical JSON-compatible mapping for ``request``.
 
-    Players are ordered by ``(display_number, player_id)``; prior opponents and
-    manual byes are ordered lexicographically by player ID. Manual board order
-    and each manual board's ordered player pair are preserved because they are
-    semantic input, not incidental ordering.
+    Players are ordered by ``(display_number, player_id)``; prior opponents
+    (a multiset, sorted lexicographically while preserving duplicate meetings)
+    and manual byes are ordered lexicographically by player ID. Manual board
+    order and each manual board's ordered player pair are preserved because they
+    are semantic input, not incidental ordering.
     """
 
     ordered_players = sorted(request.players, key=_player_sort_key)
@@ -74,6 +83,7 @@ def request_to_canonical_dict(request: PairingRequest) -> dict[str, JsonValue]:
         },
         "division_id": request.division_id,
         "round_number": request.round_number,
+        "as_of_round": request.as_of_round,
         "strategy": {
             "identifier": request.strategy.identifier,
             "version": request.strategy.version,
@@ -102,6 +112,31 @@ def serialize_request(request: PairingRequest) -> str:
 
     return json.dumps(
         request_to_canonical_dict(request),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    )
+
+
+def serialize_trace(events: Iterable[TraceEvent]) -> str:
+    """Serialize trace events into canonical deterministic JSON text.
+
+    Event order is preserved because it reflects decision order. Object keys
+    within each event are sorted, separators are compact, non-ASCII text is
+    preserved, and no insignificant whitespace is emitted.
+    """
+
+    payload = tuple(
+        {
+            "kind": event.kind.value,
+            "message": event.message,
+            "context": dict(event.context),
+        }
+        for event in events
+    )
+    return json.dumps(
+        payload,
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,

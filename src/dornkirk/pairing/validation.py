@@ -33,9 +33,10 @@ def _number_context(value: object) -> int | str:
 def validate_request(request: PairingRequest) -> tuple[Diagnostic, ...]:
     """Validate request-level hard invariants.
 
-    Checks required identity fields, positive round number, integer seed when
-    present, non-empty player IDs, positive display numbers, and unique player
-    IDs. An empty diagnostic tuple means the request is valid.
+    Checks required identity fields, positive round number, non-negative
+    as-of snapshot round when present, integer seed when present, non-empty
+    player IDs, positive display numbers, and unique player IDs. An empty
+    diagnostic tuple means the request is valid.
     """
 
     diagnostics: list[Diagnostic] = []
@@ -74,6 +75,17 @@ def validate_request(request: PairingRequest) -> tuple[Diagnostic, ...]:
                 DiagnosticCode.INVALID_SEED,
                 "Seed must be an integer or None.",
                 seed=_number_context(request.seed),
+            )
+        )
+
+    if request.as_of_round is not None and (
+        not _is_int_not_bool(request.as_of_round) or request.as_of_round < 0
+    ):
+        diagnostics.append(
+            diagnostic(
+                DiagnosticCode.INVALID_AS_OF_ROUND,
+                "As-of round must be a non-negative integer or None.",
+                as_of_round=_number_context(request.as_of_round),
             )
         )
 

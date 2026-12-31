@@ -30,7 +30,7 @@ behavior.
 | `application` | Implemented | Per-tournament setup, plan preparation, effective-plan derivation/export, round, pairing, result, correction, and event-day operations and queries; attribution and audit records; clock/ID protocols; repository contract with an in-memory implementation; operation/query registry, deterministic schemas, confirmation policy metadata, human-reference resolution helpers, pure mutation planning/preview, registry-backed dispatch, and the session-scoped proposal/confirmation client. Uses `rules` to answer standings queries, `pairing` to project, validate, and persist draft pairings, and `tournament_plan` to resolve and serialize plans. |
 | `rules` | Implemented | Pure, versioned scoring profiles and derived division standings. Imports only `domain`; no I/O. Currently registers `wespa 0.1`. |
 | `storage` | Implemented | One-file SQLite repository at schema version 4, transactional migrations, prepared-plan/schedule persistence, audit persistence, constraint enforcement, and optimistic version checks. |
-| `pairing` | Implemented | Self-contained pure pairing contracts, shared validation, canonical request serialization, and baseline manual, seeded-random, and round-robin strategies. Imports only the standard library and its own package. |
+| `pairing` | Implemented | Self-contained pure pairing contracts, shared validation, canonical request/trace serialization, reusable ranking/orientation/bye helpers, baseline manual, seeded-random, and round-robin strategies, and ranked King-of-the-Hill/Queen-of-the-Hill strategies with structured trace. Imports only the standard library and its own package. |
 | `simulation` | Implemented | Deterministic test-only simulation lab: versioned scenarios, seed derivation, dummy/scripted results, runner over E6 proposals, invariant checks, deterministic run JSON/HTML artifacts, and batch mode with reproducible failure summaries. Uses only application operations and the real SQLite adapter through the runner; no model provider. |
 | `cli` | Implemented | Headless stdlib argparse entry point (`python -m dornkirk.cli`) for real `prepare`, isolated simulation `run`/`simulate`, and seed-list/range `batch` commands with clear output safety and exit codes. |
 | `reports` | Planned | Deterministic pairing sheets, standings, and printable or machine-readable artifacts (E9). Simple simulation inspection HTML exists in `simulation`, not final print-quality reporting. |
@@ -43,8 +43,9 @@ LLM, or user interface. The application layer translates current tournament stat
 frozen `PairingRequest`, invokes the single `pair` dispatch entry point, independently
 validates the accepted `PairingResult` with the shared validator, and translates it back
 into domain boards and standalone byes. Baseline manual, seeded-random, and round-robin
-strategies are implemented; the WESPA Swiss pairing algorithm is not, and no operation
-re-pairs players automatically after withdrawals, corrections, or other event-day changes.
+strategies plus King-of-the-Hill and Queen-of-the-Hill are implemented; WESPA Swiss and
+Quartile pairing are not yet implemented, and no operation re-pairs players automatically
+after withdrawals, corrections, or other event-day changes.
 
 ## Dependency direction
 

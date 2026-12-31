@@ -12,6 +12,7 @@ class DiagnosticCode(StrEnum):
     INVALID_DIVISION_ID = "invalid_division_id"
     INVALID_RULESET = "invalid_ruleset"
     INVALID_ROUND_NUMBER = "invalid_round_number"
+    INVALID_AS_OF_ROUND = "invalid_as_of_round"
     INVALID_SEED = "invalid_seed"
     INVALID_PLAYER_ID = "invalid_player_id"
     INVALID_DISPLAY_NUMBER = "invalid_display_number"
@@ -21,6 +22,7 @@ class DiagnosticCode(StrEnum):
     UNSUPPORTED_STRATEGY_VERSION = "unsupported_strategy_version"
     INVALID_STRATEGY_OPTIONS = "invalid_strategy_options"
     SEED_REQUIRED = "seed_required"
+    AS_OF_ROUND_REQUIRED = "as_of_round_required"
     UNSUPPORTED_ROUND_NUMBER = "unsupported_round_number"
 
     MALFORMED_BOARD = "malformed_board"

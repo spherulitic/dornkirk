@@ -9,30 +9,49 @@ Round-robin pairing uses circle scheduling: an even field supports ``n - 1``
 rounds, an odd field supports ``n`` rounds with one rotating bye, and a zero
 field supports no round and returns an explicit failure. Unsupported round
 numbers fail rather than repeating opponents or returning partial draws.
+King-of-the-Hill and Queen-of-the-Hill are deterministic ranked strategies:
+they require an explicit seed and standings snapshot, apply the shared
+fewest-byes bye rule first, ignore repeat history completely, pair by ranked
+position (adjacent for KOTH; blocks of four 1v3/2v4 for QOTH), and apply the
+shared orientation priority rule with seeded fallback. Both emit structured
+trace events for equal-rank ties, byes, boards, and orientation decisions.
 """
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from types import MappingProxyType
 from typing import Protocol
 
+from dornkirk.pairing._common import (
+    build_board,
+    eligible_players,
+    rank_players,
+    require_as_of_round,
+    require_seed,
+    select_bye,
+)
 from dornkirk.pairing._prng import SplitMix64
 from dornkirk.pairing.diagnostics import DiagnosticCode, diagnostic
 from dornkirk.pairing.models import (
+    KingOfTheHillOptions,
     ManualOptions,
     PairingFailure,
     PairingPlayer,
     PairingRequest,
     PairingResult,
+    QueenOfTheHillOptions,
     ResultBoard,
     RoundRobinOptions,
     SeededRandomOptions,
     StrategyRef,
+    TraceEvent,
 )
 from dornkirk.pairing.validation import validate_request, validate_result
 
 MANUAL_STRATEGY = StrategyRef("manual", "1")
 SEEDED_RANDOM_STRATEGY = StrategyRef("seeded_random", "1")
 ROUND_ROBIN_STRATEGY = StrategyRef("round_robin", "1")
+KING_OF_THE_HILL_STRATEGY = StrategyRef("king_of_the_hill", "1")
+QUEEN_OF_THE_HILL_STRATEGY = StrategyRef("queen_of_the_hill", "1")
 
 
 class PairingStrategy(Protocol):
@@ -243,11 +262,100 @@ class _RoundRobinStrategy:
         )
 
 
+def _koth_pairs(
+    ranked: tuple[PairingPlayer, ...],
+) -> tuple[tuple[PairingPlayer, PairingPlayer], ...]:
+    return tuple((ranked[index], ranked[index + 1]) for index in range(0, len(ranked), 2))
+
+
+def _qoth_pairs(
+    ranked: tuple[PairingPlayer, ...],
+) -> tuple[tuple[PairingPlayer, PairingPlayer], ...]:
+    pairs: list[tuple[PairingPlayer, PairingPlayer]] = []
+    index = 0
+    while index + 4 <= len(ranked):
+        pairs.append((ranked[index], ranked[index + 2]))
+        pairs.append((ranked[index + 1], ranked[index + 3]))
+        index += 4
+    if index + 2 <= len(ranked):
+        pairs.append((ranked[index], ranked[index + 1]))
+    return tuple(pairs)
+
+
+def _pair_ranked(
+    request: PairingRequest,
+    strategy: StrategyRef,
+    pair_remaining: Callable[
+        [tuple[PairingPlayer, ...]],
+        tuple[tuple[PairingPlayer, PairingPlayer], ...],
+    ],
+) -> PairingResult | PairingFailure:
+    seed_failure = require_seed(request, strategy)
+    if seed_failure is not None:
+        return seed_failure
+    snapshot_failure = require_as_of_round(request, strategy)
+    if snapshot_failure is not None:
+        return snapshot_failure
+    assert request.seed is not None
+
+    rng = SplitMix64(request.seed)
+    ranked, ranking_trace = rank_players(eligible_players(request), rng)
+    bye_player, bye_trace = select_bye(ranked)
+    bye_ids = (bye_player.player_id,) if bye_player is not None else ()
+    remaining = (
+        ranked
+        if bye_player is None
+        else tuple(player for player in ranked if player.player_id != bye_player.player_id)
+    )
+    pairs = pair_remaining(remaining)
+
+    boards: list[ResultBoard] = []
+    trace: list[TraceEvent] = [*ranking_trace, *bye_trace]
+    for index, (player_1, player_2) in enumerate(pairs, start=1):
+        board, events = build_board(index, player_1, player_2, rng)
+        boards.append(board)
+        trace.extend(events)
+
+    assigned_ids: set[str] = set(bye_ids)
+    for board in boards:
+        assigned_ids.update(board.players)
+    return PairingResult(
+        boards=tuple(boards),
+        byes=bye_ids,
+        unpaired_players=_unpaired_players(request, assigned_ids),
+        trace=tuple(trace),
+    )
+
+
+class _KingOfTheHillStrategy:
+    @property
+    def strategy(self) -> StrategyRef:
+        return KING_OF_THE_HILL_STRATEGY
+
+    def pair(self, request: PairingRequest) -> PairingResult | PairingFailure:
+        if not isinstance(request.options, KingOfTheHillOptions):
+            return _invalid_options(request, "KingOfTheHillOptions")
+        return _pair_ranked(request, self.strategy, _koth_pairs)
+
+
+class _QueenOfTheHillStrategy:
+    @property
+    def strategy(self) -> StrategyRef:
+        return QUEEN_OF_THE_HILL_STRATEGY
+
+    def pair(self, request: PairingRequest) -> PairingResult | PairingFailure:
+        if not isinstance(request.options, QueenOfTheHillOptions):
+            return _invalid_options(request, "QueenOfTheHillOptions")
+        return _pair_ranked(request, self.strategy, _qoth_pairs)
+
+
 _STRATEGIES: Mapping[StrategyRef, PairingStrategy] = MappingProxyType(
     {
         MANUAL_STRATEGY: _ManualStrategy(),
         SEEDED_RANDOM_STRATEGY: _SeededRandomStrategy(),
         ROUND_ROBIN_STRATEGY: _RoundRobinStrategy(),
+        KING_OF_THE_HILL_STRATEGY: _KingOfTheHillStrategy(),
+        QUEEN_OF_THE_HILL_STRATEGY: _QueenOfTheHillStrategy(),
     }
 )
 
