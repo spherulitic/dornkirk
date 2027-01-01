@@ -85,12 +85,14 @@ later: `uv run --extra tui python -m dornkirk.tui ~/tournaments/club-night.db`.)
 
 ### 4. Start and run rounds with the assistant
 
-Starting the tournament, creating/pairing rounds, adding/verifying setup players, and
-recording **new** results on unresolved boards take effect immediately. **Changing an
-already-entered result**, starting a round, and other deliberate operations require
-explicit approval: the assistant asks in chat, and you can reply `approve` or `reject`
-there (or use Pending Review with `v`, `c` confirms, `x` rejects, `Esc` closes). A
-requested “new/unrated” confirmation also requires explicit approval.
+Starting the tournament, creating/pairing rounds, draft board/player/board-number edits,
+fixed player board assignments, adding/verifying setup players, and recording **new**
+results on unresolved boards take effect immediately. **Changing an already-entered
+result**, starting a round, and other deliberate operations require explicit approval:
+the assistant asks in chat, and you can reply `approve` or `reject` there (or `approve
+all`/`reject all` when several items are pending). Pending Review with `v` works too:
+`c` confirms, `x` rejects, `a` confirms all, `z` rejects all, `Esc` closes. A requested
+“new/unrated” confirmation also requires explicit approval.
 
 Every player must be **WESPA-verified** or explicitly **confirmed new/unrated** before the
 tournament can start. If someone is unverified after creation, ask the assistant to
@@ -231,13 +233,16 @@ or other shared proposal clients).
 - `c` (or Confirm) explicitly approves and executes the selected item/group. Groups
   execute accepted items in order and show per-item results, including partial failures.
 - `x` (or Reject) dismisses the item/group without changing state, version, or audit.
+- `a` (Confirm all) approves every pending item as one sequential package; `z` (Reject
+  all) dismisses all pending items without changing state.
 - `r` refreshes; `Esc` closes.
 
 Confirmation works even if the assistant/provider is disconnected because it makes no
 model call. When pending approval exists, the assistant explicitly asks in chat; you can
 reply `approve` or `reject` there (or `approve N`/`reject N` when several items are
-pending) without another model call. Stale proposals apply nothing. Rejecting only
-removes the item from the TUI's pending view.
+pending), or `approve all`/`reject all` to process the whole pending package, without
+another model call. Stale proposals apply nothing. Rejecting only removes the item from
+the TUI's pending view.
 
 ### Assistant conversation pane
 
@@ -261,14 +266,23 @@ dock.
   or records results), the HUD updates to show the affected view/division/round. Asking
   “show me pairings for round 5” or “show standings” switches the HUD without changing
   tournament data. Chat focus is preserved.
-- Starting the tournament, creating/pairing rounds, and recording new results execute
+- Starting the tournament, creating/pairing rounds, draft board edits (board numbers,
+  players, first player, add/remove board, standalone byes/forfeits, full draft-plan
+  rewrites), fixed player board assignments, and recording new results execute
   immediately with assistant attribution. Asking to pair rounds automatically creates
   missing draft rounds; pairing only the requested rounds (for example 7 of 8 round-robin
   rounds) leaves remaining planned rounds unpaired.
+- Assigning a player to an unchanging board (for example “Randi at board 4 every round”)
+  applies immediately: future pairings and reflowed draft rounds place that player on the
+  assigned board, while started/completed rounds are unchanged. Fixed board numbers are
+  unique among active players in a division. When two assigned players meet, the second
+  player may choose either assigned board by switching the draft board number before the
+  round starts.
 - Corrections to already-entered results and other deliberate operations require
   approval. The assistant explicitly asks in chat; reply `approve`/`reject` (or
-  `approve N`/`reject N` when several are pending) or use Pending Review `v`. Chat
-  approval uses no extra model call and works like Pending Review; the model still
+  `approve N`/`reject N` when several are pending), or `approve all`/`reject all` to
+  process every pending item as one package, or use Pending Review `v` (`a`/`z` for all).
+  Chat approval uses no extra model call and works like Pending Review; the model still
   cannot confirm/execute anything itself.
 - During setup, asking the assistant to add a player or verify an existing player checks
   WESPA and executes immediately, without Pending Review. A unique exact or unique
@@ -407,8 +421,11 @@ export DORNKIRK_LLM_API_KEY="<your-api-key>"
 
 Optional overrides include `DORNKIRK_LLM_CHAT_COMPLETIONS_URL`,
 `DORNKIRK_LLM_TIMEOUT_SECONDS`, `DORNKIRK_LLM_MAX_RETRIES`, and retry/backoff settings.
-Without valid configuration the assistant stays explicitly disconnected; all other TUI
-and headless functions remain usable.
+Assistant turn bounds default to `DORNKIRK_LLM_MAX_ITERATIONS=16`,
+`DORNKIRK_LLM_MAX_TOOL_CALLS_PER_ITERATION=32`, and `DORNKIRK_LLM_MAX_TOOL_CALLS=64`;
+optional positive-integer environment variables with those names override them for a
+session. Without valid configuration the assistant stays explicitly disconnected; all
+other TUI and headless functions remain usable.
 
 Privacy note: a configured provider receives the system instructions, tournament scope
 identifiers, conversation messages, and bounded tool results, which can include player
@@ -454,7 +471,7 @@ uv run python -m dornkirk.cli batch examples/lab_plan.toml examples/lab_scenario
   plan/schedule metadata, pairing provenance, and audit history.
 - The database uses rollback journal mode, not WAL. Close Dornkirk cleanly before copying
   the file; a cleanly closed file can be copied, archived, and reopened. Opening a
-  schema-v1/2/3/4 file upgrades it transactionally to schema v5; a newer unsupported
+  schema-v1/2/3/4/5 file upgrades it transactionally to schema v6; a newer unsupported
   schema is refused without modification.
 - Do not edit the database by hand. Use the TUI/assistant/headless operations so changes
   are validated, versioned, and audited.

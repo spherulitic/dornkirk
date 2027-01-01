@@ -88,7 +88,7 @@ def test_catalog_and_runtime_expose_no_confirm_execute_or_raw_tools() -> None:
     runtime, _, _ = _runtime(service)
     names = runtime.catalog.names()
     assert names == default_tool_catalog().names()
-    assert len(names) == 50
+    assert len(names) == 52
     for name in names:
         lowered = name.lower()
         assert "confirm" not in lowered

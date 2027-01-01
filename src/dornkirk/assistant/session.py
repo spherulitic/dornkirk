@@ -108,11 +108,14 @@ Grounding and safety rules:
   confirmation or execution for propose_* tools. propose_* tools create pending proposals
   only; report them as pending and state that external operator confirmation is required.
   The immediate workflows add_player_with_wespa, verify_player_with_wespa,
-  start_tournament, create_round, pair_round, record_game_result, and record_no_show
-  execute immediately and return completed results; use add_player_with_wespa for roster
-  additions (never propose_add_player), verify_player_with_wespa to check an existing
-  unverified player, and the immediate round/result workflows for new rounds, new
-  pairings, and first-time result entry. New pairings and first-time results do not
+  start_tournament, create_round, pair_round, record_game_result, record_no_show,
+  set_draft_round, add_draft_board, remove_draft_board, set_draft_board_players,
+  set_draft_board_number, set_draft_board_first_player, add_draft_standalone_outcome,
+  remove_draft_standalone_outcome, assign_player_board, and clear_player_board execute
+  immediately and return completed results. Use them for roster setup, new rounds,
+  pairings, draft board/player/board-number/first-player/bye edits, fixed board
+  assignments, and first-time result entry; do not use propose_* for these operations.
+  New pairings, draft board edits, fixed board assignments, and first-time results do not
   require approval. Name lookup accepts a unique exact or unique partial-name match
   automatically.
   If a setup workflow returns 2-5 WESPA candidates, list each candidate's name, country,
@@ -141,10 +144,16 @@ Grounding and safety rules:
   it executes immediately without approval. Changing an already-entered result must use
   propose_correct_game_result / propose_correct_* (or another correction operation) and
   requires explicit operator approval.
+- When the operator asks to assign a player to a board for the whole tournament, call
+  assign_player_board. Future pairings place the player on that assigned board; if two
+  assigned players meet, the second player may choose either assigned board by changing
+  the draft board number to the other assigned number before the round starts. Use
+  clear_player_board to remove an assignment.
 - Whenever any propose_* tool leaves pending proposals or groups, explicitly ask the
   operator for approval in your final response: state what will change and tell them they
-  can reply "approve" or "reject" in chat (pressing v for Pending Review also remains
-  available). Never claim pending work has executed.
+  can reply "approve" or "reject" in chat, or "approve all" / "reject all" when multiple
+  items are pending (pressing v for Pending Review also remains available). Never claim
+  pending work has executed.
 - When the operator asks to show roster, pairings, results, or standings (for example
   "show me pairings for round 5"), ground the data with engine query tools and call
   focus_hud with the requested view/division/round/board. focus_hud only changes the HUD
@@ -172,15 +181,63 @@ class AssistantErrorCategory(StrEnum):
     NOT_FOUND_REFERENCE = "not_found_reference"
 
 
+ENV_MAX_ITERATIONS = "DORNKIRK_LLM_MAX_ITERATIONS"
+ENV_MAX_TOOL_CALLS_PER_ITERATION = "DORNKIRK_LLM_MAX_TOOL_CALLS_PER_ITERATION"
+ENV_MAX_TOOL_CALLS = "DORNKIRK_LLM_MAX_TOOL_CALLS"
+
+
+def _parse_positive_int_env(
+    source: Mapping[str, str],
+    name: str,
+    default: int,
+) -> int:
+    raw = source.get(name)
+    if raw is None or not raw.strip():
+        return default
+    text = raw.strip()
+    try:
+        value = int(text)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a positive integer") from exc
+    if value < 1:
+        raise ValueError(f"{name} must be a positive integer")
+    return value
+
+
 @dataclass(frozen=True, slots=True)
 class SessionBounds:
     """Configurable bounds for one non-streaming assistant session turn."""
 
-    max_iterations: int = 8
-    max_tool_calls_per_iteration: int = 24
-    max_tool_calls: int = 48
+    max_iterations: int = 16
+    max_tool_calls_per_iteration: int = 32
+    max_tool_calls: int = 64
     max_history_messages: int | None = 200
     timeout_seconds: float | None = None
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str]) -> SessionBounds:
+        """Load session bounds from optional environment overrides.
+
+        Unset or blank variables use the current defaults. Invalid values raise a
+        ``ValueError`` naming only the variable, never its value.
+        """
+        source = environ
+        defaults = cls()
+        return cls(
+            max_iterations=_parse_positive_int_env(
+                source, ENV_MAX_ITERATIONS, defaults.max_iterations
+            ),
+            max_tool_calls_per_iteration=_parse_positive_int_env(
+                source,
+                ENV_MAX_TOOL_CALLS_PER_ITERATION,
+                defaults.max_tool_calls_per_iteration,
+            ),
+            max_tool_calls=_parse_positive_int_env(
+                source, ENV_MAX_TOOL_CALLS, defaults.max_tool_calls
+            ),
+            max_history_messages=defaults.max_history_messages,
+            timeout_seconds=defaults.timeout_seconds,
+        )
 
     def __post_init__(self) -> None:
         for label, value in (

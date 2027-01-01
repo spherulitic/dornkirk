@@ -317,6 +317,21 @@ class RenumberPlayerInput:
 
 
 @dataclass(frozen=True, slots=True)
+class AssignPlayerBoardInput:
+    """Semantic arguments for ``assign_player_board``."""
+
+    player_id: PlayerId
+    board_number: int
+
+
+@dataclass(frozen=True, slots=True)
+class ClearPlayerBoardInput:
+    """Semantic arguments for ``clear_player_board``."""
+
+    player_id: PlayerId
+
+
+@dataclass(frozen=True, slots=True)
 class RemovePlayerInput:
     """Semantic arguments for ``remove_player``."""
 
@@ -605,6 +620,9 @@ P_TOURNAMENT_IN_PROGRESS = Precondition(
     "tournament_in_progress", "The tournament must be in progress."
 )
 P_TOURNAMENT_COMPLETED = Precondition("tournament_completed", "The tournament must be completed.")
+P_TOURNAMENT_NOT_COMPLETED = Precondition(
+    "tournament_not_completed", "The tournament must not be completed."
+)
 P_TOURNAMENT_READY = Precondition(
     "tournament_ready",
     "The tournament must satisfy structural readiness and every player must be "
@@ -632,6 +650,10 @@ P_PLAYER_WITHDRAWN = Precondition("player_withdrawn", "The player must be withdr
 P_DISPLAY_NUMBER_AVAILABLE = Precondition(
     "display_number_available",
     "The requested display number must be free in the target division.",
+)
+P_FIXED_BOARD_AVAILABLE = Precondition(
+    "fixed_board_available",
+    "The requested fixed board number must be unique among active players in the division.",
 )
 P_WESPA_ID_UNIQUE = Precondition(
     "wespa_id_unique", "Any WESPA id must be unique within the tournament."
@@ -1227,6 +1249,42 @@ def _build_entries() -> tuple[OperationEntry, ...]:
             ),
             policy=ConfirmationPolicy.NONE,
             audit_operation="player.renumber",
+        ),
+        _mutation(
+            "assign_player_board",
+            "Assign a player an unchanging board number for the tournament.",
+            input_type=AssignPlayerBoardInput,
+            preconditions=(
+                P_TOURNAMENT_EXISTS,
+                P_TOURNAMENT_NOT_COMPLETED,
+                P_PLAYER_EXISTS,
+                P_FIXED_BOARD_AVAILABLE,
+            ),
+            errors=_mutation_errors(
+                E_INVALID_TRANSITION,
+                E_PLAYER_NOT_FOUND,
+                E_INVALID_VALUE,
+                E_DUPLICATE,
+            ),
+            policy=ConfirmationPolicy.NONE,
+            audit_operation="player.assign_board",
+        ),
+        _mutation(
+            "clear_player_board",
+            "Remove a player's fixed board assignment.",
+            input_type=ClearPlayerBoardInput,
+            preconditions=(
+                P_TOURNAMENT_EXISTS,
+                P_TOURNAMENT_NOT_COMPLETED,
+                P_PLAYER_EXISTS,
+            ),
+            errors=_mutation_errors(
+                E_INVALID_TRANSITION,
+                E_PLAYER_NOT_FOUND,
+                E_INVALID_VALUE,
+            ),
+            policy=ConfirmationPolicy.NONE,
+            audit_operation="player.clear_board",
         ),
         _mutation(
             "remove_player",

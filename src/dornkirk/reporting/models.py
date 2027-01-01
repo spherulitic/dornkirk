@@ -84,6 +84,7 @@ class ScorecardReport:
     wespa_id: str
     validation: str
     rounds: tuple[ScorecardRoundReport, ...]
+    fixed_board: str = ""
 
 
 @dataclass(frozen=True, slots=True)

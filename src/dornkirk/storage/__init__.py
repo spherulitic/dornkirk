@@ -1,6 +1,7 @@
-"""Tournament persistence adapters (SQLite schema version 5).
+"""Tournament persistence adapters (SQLite schema version 6).
 
-Schema v5 adds durable WESPA player-validation state. E5 schedule as-of
+Schema v6 adds fixed player board assignments. Schema v5 added durable WESPA
+player-validation state. E5 schedule as-of
 metadata remains stored in the ``pairing_schedule.options_json`` column via the
 canonical ``$dornkirk_schedule_policy`` wrapper introduced under v4.
 """

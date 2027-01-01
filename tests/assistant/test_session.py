@@ -1424,3 +1424,41 @@ def test_session_pending_proposal_accepts_swiss_options_and_as_of_round() -> Non
     latest_details = service.audit_history()[-1].details_dict()
     assert latest_details["as_of_round"] == 1
     assert json.loads(cast(str, latest_details["trace"]))
+
+
+def test_session_bounds_defaults_and_environment_overrides() -> None:
+    defaults = SessionBounds()
+    assert defaults.max_iterations == 16
+    assert defaults.max_tool_calls_per_iteration == 32
+    assert defaults.max_tool_calls == 64
+
+    overridden = SessionBounds.from_env(
+        {
+            "DORNKIRK_LLM_MAX_ITERATIONS": "20",
+            "DORNKIRK_LLM_MAX_TOOL_CALLS_PER_ITERATION": "40",
+            "DORNKIRK_LLM_MAX_TOOL_CALLS": "80",
+        }
+    )
+    assert overridden.max_iterations == 20
+    assert overridden.max_tool_calls_per_iteration == 40
+    assert overridden.max_tool_calls == 80
+    assert overridden.max_history_messages == defaults.max_history_messages
+    assert overridden.timeout_seconds == defaults.timeout_seconds
+
+    blank = SessionBounds.from_env(
+        {
+            "DORNKIRK_LLM_MAX_ITERATIONS": "   ",
+            "DORNKIRK_LLM_MAX_TOOL_CALLS": "",
+        }
+    )
+    assert blank == defaults
+
+    for name, raw in (
+        ("DORNKIRK_LLM_MAX_ITERATIONS", "0"),
+        ("DORNKIRK_LLM_MAX_TOOL_CALLS_PER_ITERATION", "-2"),
+        ("DORNKIRK_LLM_MAX_TOOL_CALLS", "not-an-int"),
+    ):
+        with pytest.raises(ValueError) as error:
+            SessionBounds.from_env({name: raw})
+        assert name in str(error.value)
+        assert raw not in str(error.value)

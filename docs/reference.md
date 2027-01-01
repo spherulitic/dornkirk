@@ -69,15 +69,20 @@ and a single SQLite tournament file, a client can:
   blocking valid items, and execution commits each accepted item atomically in order with
   its own version increment, audit entry, and `group_id`/item metadata (partial independent
   semantics, no group rollback or silent replanning);
-- expose registry-derived assistant tools through `dornkirk.assistant`: 45 registered
-  operations generate 6 read-only `query_<operation>` and 32 pending-only
-  `propose_<operation>` tools plus five deterministic reference/display tools and seven
+- expose registry-derived assistant tools through `dornkirk.assistant`: 47 registered
+  operations generate 6 read-only `query_<operation>` and 24 pending-only
+  `propose_<operation>` tools plus five deterministic reference/display tools and 17
   immediate workflows (`add_player_with_wespa`, `verify_player_with_wespa`,
   `start_tournament`, `create_round`, `pair_round`, `record_game_result`,
-  `record_no_show`). The model-facing proposal tools for `add_player`,
-  `apply_wespa_player_record`, `start_tournament`, `create_round`, `pair_round`,
-  `record_game_result`, and `record_no_show` are deliberately hidden. New results and
-  pairings execute immediately without approval; corrections remain approval-gated. Tool schemas use
+  `record_no_show`, `set_draft_round`, `add_draft_board`, `remove_draft_board`,
+  `set_draft_board_players`, `set_draft_board_number`, `set_draft_board_first_player`,
+  `add_draft_standalone_outcome`, `remove_draft_standalone_outcome`,
+  `assign_player_board`, `clear_player_board`). The model-facing proposal tools for
+  `add_player`, `apply_wespa_player_record`, `start_tournament`, `create_round`,
+  `pair_round`, `record_game_result`, `record_no_show`, the eight draft-board/round
+  operations, and the two fixed-board operations are deliberately hidden. New results,
+  pairings, draft edits, and fixed-board assignments execute immediately without
+  approval; corrections remain approval-gated. Tool schemas use
   schema/type-driven JSON decoding into frozen E6 input contracts, discriminator/context
   handling for pairing and E4 plan option unions, bounded deterministic JSON results with
   explicit truncation metadata and retrievable full results, and an offline scripted/fake
@@ -97,7 +102,7 @@ and a single SQLite tournament file, a client can:
   withheld/reported without blocking unrelated valid items; general confirmation/execution
   remains external via `ProposalClient` and never requires another model call. The
   immediate workflows (WESPA-first setup add/verify, non-destructive start, create/pair
-  round, and first-time result/no-show recording) execute with assistant attribution and
+  round, draft edits, fixed board assignments, and first-time result/no-show recording) execute with assistant attribution and
   return completed results instead of pending proposals. `pair_round` auto-creates missing
   draft rounds; pairing only requested rounds leaves other planned rounds unpaired.
   Correction operations remain pending approval;
@@ -186,7 +191,7 @@ Remaining limitations:
   direct draft edits clear provenance; the pairing trace is persisted in audit details
   JSON (not a new schema table); schedule `as_of_round` metadata uses the existing
   `pairing_schedule.options_json` `$dornkirk_schedule_policy` wrapper (carried forward
-  into schema v5); Swiss score groups use points in half-point units; QOTH pairs an
+  into schema v6); Swiss score groups use points in half-point units; QOTH pairs an
   even two-player tail after full blocks; and ranking strategies require an explicit
   integer seed at runtime (the application applies the documented as-of default, round 1
   → round 0, and plan simulation derives/reuses block seeds when no fixed plan seed is
@@ -209,7 +214,8 @@ Remaining limitations:
   BYOK OpenAI-compatible/DeepSeek adapter plus offline/live evaluation harness. General
   proposals still require external confirmation via the shared `ProposalClient`; only the
   explicit immediate workflows (WESPA setup add/verify, non-destructive start, create/pair
-  round, and new result/no-show recording) execute immediately.
+  round, draft-board/round edits, fixed-board assignment/clear, and new result/no-show
+  recording) execute immediately.
 - Assistant hosted-provider support is non-streaming only and does not claim offline/local
   model quality or availability; no retrieval over manuals/documents, web front end,
   multi-user/server auth, streaming responses, hosted artifact service, or autonomous
@@ -352,8 +358,10 @@ focus to the shell view.
   pairings/round/board, results, or standings); display-only requests use `focus_hud` or
   grounded queries and change no tournament data while preserving chat focus. When
   approval-gated work is pending, the chat displays an explicit approval notice and the
-  operator can reply `approve`/`reject` (or `approve N`/`reject N` for multiple items)
-  without another model call; Pending Review `v` remains available. Enter
+  operator can reply `approve`/`reject` (or `approve N`/`reject N` for multiple items),
+  or `approve all`/`reject all` to process the entire pending package as one sequential
+  package without another model call; Pending Review `v` remains available and `a`/`z`
+  confirm/reject all pending items. Enter
   submits without
   blocking the UI event loop (the provider/tool turn runs in a worker thread while the
   event loop can still browse/update progress). Assistant prose appears in the chat; the
@@ -367,8 +375,8 @@ focus to the shell view.
   explicit operator confirmation; chat `/approve`-style replies use the same
   confirmation path with no model call. The immediate workflows are the deliberate
   exception: setup add/verify, non-destructive start_tournament, create_round/pair_round,
-  and new `record_game_result`/`record_no_show` execute immediately with assistant
-  attribution (setup adds unverified on outage/ambiguity so the start gate remains
+  draft board/round edits, fixed board assign/clear, and new
+  `record_game_result`/`record_no_show` execute immediately with assistant attribution (setup adds unverified on outage/ambiguity so the start gate remains
   authoritative; pair_round auto-creates missing rounds). Corrections to already-entered
   results use CONFIRM and explicitly ask for approval. No general confirm/execute tool is
   exposed. Provider
@@ -448,6 +456,9 @@ export DORNKIRK_LLM_API_KEY="<your-deepseek-api-key>"
 # export DORNKIRK_LLM_MAX_RETRIES="2"
 # export DORNKIRK_LLM_RETRY_BACKOFF_SECONDS="0.5"
 # export DORNKIRK_LLM_MAX_RETRY_BACKOFF_SECONDS="8"
+# export DORNKIRK_LLM_MAX_ITERATIONS="16"
+# export DORNKIRK_LLM_MAX_TOOL_CALLS_PER_ITERATION="32"
+# export DORNKIRK_LLM_MAX_TOOL_CALLS="64"
 ```
 
 For another OpenAI-compatible endpoint set `DORNKIRK_LLM_BASE_URL` (for example a gateway
@@ -519,8 +530,9 @@ empty WESPA id). Import via `service.apply_wespa_player_record(player_id, record
 retrieved_at)` / `wespa-verify` replaces canonical name/country/rating/id during setup;
 `service.mark_player_new_unrated(player_id, context)` / `wespa-confirm-new` records the
 explicit new-player decision. Both are registered mutations with audited validation
-metadata. Schema version 5 adds player validation columns and consistency triggers;
-opening a v4 file migrates transactionally. `.TOU` export requires every player to be
+metadata. Schema version 5 adds player validation columns and consistency triggers,
+and schema version 6 adds fixed player board assignments; opening a v4 or v5 file
+migrates transactionally. `.TOU` export requires every player to be
 verified or confirmed new.
 
 ### WESPA-first setup registration and start gate
@@ -549,10 +561,12 @@ unverified players directly; the WESPA-first path is the default for TUI/assista
 Assistant tools `add_player_with_wespa` and `verify_player_with_wespa` execute immediately
 during setup with assistant attribution and create no pending proposal. The model-facing
 `propose_add_player`, `propose_apply_wespa_player_record`, `propose_start_tournament`,
-`propose_create_round`, `propose_pair_round`, `propose_record_game_result`, and
-`propose_record_no_show` tools are hidden; start/create/pair/new-result workflows execute
-immediately without Pending Review, pair_round creates missing draft rounds, and changing
-an existing result requires approval. Explicit
+`propose_create_round`, `propose_pair_round`, `propose_record_game_result`,
+`propose_record_no_show`, the eight `propose_*` draft-board/round operations, and
+`propose_assign_player_board`/`propose_clear_player_board` tools are hidden;
+start/create/pair/draft-edit/fixed-board/new-result workflows execute immediately without
+Pending Review, pair_round creates missing draft rounds, and changing an existing result
+requires approval. Explicit
 new-player confirmation still uses the registered `mark_player_new_unrated` operation and
 remains a pending proposal in the assistant flow.
 
@@ -579,9 +593,27 @@ unresolved active players, duplicate/colliding division labels, and missing play
 rounds; no partial files are written. `python -m dornkirk.cli export-tou DATABASE --date
 DD.MM.YYYY --output DIR` is the headless path. WESPA submission remains email only.
 
+## Fixed player board assignments
+
+Players may carry an optional positive `fixed_board_number`, unique among active players
+within a division. `assign_player_board` and `clear_player_board` are audited
+`ConfirmationPolicy.NONE` operations available during setup and in progress, and the
+assistant exposes them as immediate workflows. Pairing reserves every active assigned
+board, places a single assigned player on that board, and fills unassigned games from the
+smallest unreserved positive board numbers. When two assigned players meet, the second
+player's assigned board is the default and their other assigned board is recorded as the
+alternative in pairing audit details; before the round starts, changing that draft
+board's number to either assigned number is allowed and clears draft provenance as a
+normal direct draft edit. Assigning or clearing a board reflows future draft rounds
+(including preserving an already-valid two-assigned-player choice) without rewriting
+started or completed rounds. Manual draft board additions, player replacements, and number
+changes validate the same assignment/reservation rules. Schema v6 adds the nullable
+`players.fixed_board_number` column and a partial unique index on active assignments.
+Roster, scorecard reports, and assistant HUD focus show the assignment.
+
 ## Headless usage
 
-Tournament files are SQLite databases with a `.db` extension and schema version 5.
+Tournament files are SQLite databases with a `.db` extension and schema version 6.
 Creation refuses to overwrite an existing file. This example uses `wespa 0.1`, pairs a
 draft round through `pair_round` with one manual board, records a result, and reads
 standings:
@@ -727,7 +759,7 @@ version, canonical plan JSON, its SHA-256 digest, immutable plan-local player-ke
 `PlayerId` mapping, and immutable division-key to `DivisionId` mapping. Live schedule
 defaults are stored as `DivisionPairingSchedule`/`RoundPairingPolicy` value objects per
 division and round, including optional explicit `as_of_round` metadata. Storage keeps
-schema version 5: policies with as-of metadata remain encoded in the existing
+schema version 6: policies with as-of metadata remain encoded in the existing
 `pairing_schedule.options_json` column under a canonical wrapper, while policies without
 as-of metadata keep the historical plain options-object representation. Schedules are
 per-division/per-round defaults, not enforcement rules:
@@ -877,8 +909,8 @@ unit, CLI, and acceptance suites against temporary SQLite files.
 
 ### Registry, previews, and proposals
 
-The application package registers every current public operation and query (45 entries:
-39 mutations and 6 queries) with frozen typed input contracts, deterministic
+The application package registers every current public operation and query (47 entries:
+41 mutations and 6 queries) with frozen typed input contracts, deterministic
 JSON-compatible schemas, preconditions/error shapes, and a central confirmation policy.
 Queries, routine mutations, non-destructive `start_tournament`, new result/no-show
 recording, and round/pairing creation use `ConfirmationPolicy.NONE`; deliberate
@@ -1044,7 +1076,7 @@ retrieval/listing/preview (`get_group`, `list_groups`, `preview_group`, `get_gro
 group/item IDs. Single-proposal `ProposalClient` behavior remains unchanged.
 
 No additional schema migration is needed for E6 proposals or E7.1 groups: plan persistence
-uses schema version 5, and proposal/group identity still lives in the existing audit
+uses schema version 6, and proposal/group identity still lives in the existing audit
 details column.
 
 ### Assistant tool catalog and bounded results (E7.2)
@@ -1057,7 +1089,11 @@ explicit setup workflows) with an assistant `RequestContext`; it exposes generat
 query/proposal tools, deterministic reference tools (`resolve_division`, `resolve_player`,
 `list_division_candidates`, `list_player_candidates`, `focus_hud`), and the immediate
 workflows `add_player_with_wespa`/`verify_player_with_wespa`/`start_tournament`/
-`create_round`/`pair_round`/`record_game_result`/`record_no_show`. General proposal tools
+`create_round`/`pair_round`/`record_game_result`/`record_no_show` plus the immediate
+draft-edit tools (`set_draft_round`, `add_draft_board`, `remove_draft_board`,
+`set_draft_board_players`, `set_draft_board_number`, `set_draft_board_first_player`,
+`add_draft_standalone_outcome`, `remove_draft_standalone_outcome`) and fixed-board tools
+(`assign_player_board`, `clear_player_board`). General proposal tools
 never confirm or execute proposals; only those immediate workflows mutate state directly
 (setup add/verify use the read-only WESPA lookup boundary; start/create/pair/new result
 are non-destructive to prior data). The model-facing catalog hides their propose_*
@@ -1085,12 +1121,15 @@ round scope identifiers as prompt context—never a cached authoritative snapsho
 turn builds stable testable system instructions (`ASSISTANT_SYSTEM_INSTRUCTIONS` /
 `build_session_instructions`), conversation history, and E7.2 tool definitions; calls the
 provider; executes read-only query/reference/display tools, pending-only general proposal
-tools, and immediate workflows (WESPA setup, start, create/pair round, new result/no-show);
+tools, and immediate workflows (WESPA setup, start, create/pair round, draft edits, fixed boards, new result/no-show);
 pair_round creates missing draft rounds immediately; appends bounded tool-result messages;
 and
 iterates to final assistant text or a typed structured failure. `SessionBounds` limits
-provider iterations, tool calls per iteration/total, history
-size, and optional timeout via an injectable monotonic clock.
+provider iterations, tool calls per iteration/total, history size, and optional timeout
+via an injectable monotonic clock. Defaults are 16 iterations, 32 tool calls per
+iteration, and 64 total tool calls; optional positive-integer environment variables
+`DORNKIRK_LLM_MAX_ITERATIONS`, `DORNKIRK_LLM_MAX_TOOL_CALLS_PER_ITERATION`, and
+`DORNKIRK_LLM_MAX_TOOL_CALLS` override them when the TUI binds the assistant session.
 
 `AssistantTurnResult` exposes final prose, full `AssistantToolExecution` records with raw
 engine results/full payloads and separate bounded model content, `QueryArtifact` values for
@@ -1111,7 +1150,7 @@ The session never invokes general confirmation/execution; external callers confi
 pending proposals/groups through the shared `ProposalClient` even when the session/provider
 is gone, and pending work stays session-scoped while confirmed audit entries retain
 assistant attribution, `proposal_id`, and group metadata. The deliberate exception is the
-immediate workflows (WESPA setup, start, create/pair round, new result/no-show), which
+immediate workflows (WESPA setup, start, create/pair round, draft edits, fixed boards, new result/no-show), which
 call deterministic application operations immediately and record direct
 assistant-attributed audit entries; corrections and other deliberate operations remain
 approval-gated. No transcript persistence
@@ -1185,7 +1224,7 @@ Runnable examples:
   [examples/e5_scenario.toml](../examples/e5_scenario.toml) are runnable E5 plan/scenario
   files demonstrating Quartile block rounds, Swiss as-of round 2, KOTH/QOTH with fixed
   seeds, explicit as-of metadata, effective-plan export, and the `prepare`/`run` CLI path
-  (including `$dornkirk_schedule_policy` storage wrapper carried forward into schema version 5).
+  (including `$dornkirk_schedule_policy` storage wrapper carried forward into schema version 6).
 
 ```sh
 uv run python examples/headless_setup.py /tmp/dornkirk-setup.db
@@ -1228,7 +1267,7 @@ journal mode and foreign keys, so a cleanly closed tournament is one portable fi
 can be copied and reopened; failed writes roll back both state and audit entry, and saves
 against a stale state version are refused.
 
-Schema version 4 remains the current tournament-file schema; E4 simulation artifacts and
+Schema version 6 is the current tournament-file schema; E4 simulation artifacts and
 E5 pairing/schedule metadata do not add or migrate tournament schema tables. E5 schedule
 `as_of_round` metadata is stored in the existing `pairing_schedule.options_json` column
 using a canonical `$dornkirk_schedule_policy` wrapper only when present; policies without

@@ -516,8 +516,8 @@ class SqliteTournamentRepository:
                     INSERT INTO players (
                         id, division_id, display_number, name, wespa_id, rating, country, status,
                         wespa_validation_status, wespa_source_url, wespa_retrieved_at,
-                        wespa_snapshot_digest
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        wespa_snapshot_digest, fixed_board_number
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
                         division_id = excluded.division_id,
                         display_number = excluded.display_number,
@@ -529,7 +529,8 @@ class SqliteTournamentRepository:
                         wespa_validation_status = excluded.wespa_validation_status,
                         wespa_source_url = excluded.wespa_source_url,
                         wespa_retrieved_at = excluded.wespa_retrieved_at,
-                        wespa_snapshot_digest = excluded.wespa_snapshot_digest
+                        wespa_snapshot_digest = excluded.wespa_snapshot_digest,
+                        fixed_board_number = excluded.fixed_board_number
                     """,
                     (
                         str(player.id),
@@ -548,6 +549,7 @@ class SqliteTournamentRepository:
                             else details.wespa_validation.retrieved_at.isoformat()
                         ),
                         details.wespa_validation.snapshot_digest,
+                        player.fixed_board_number,
                     ),
                 )
 
@@ -871,7 +873,7 @@ class SqliteTournamentRepository:
             """
             SELECT id, division_id, display_number, name, wespa_id, rating, country, status,
                    wespa_validation_status, wespa_source_url, wespa_retrieved_at,
-                   wespa_snapshot_digest
+                   wespa_snapshot_digest, fixed_board_number
             FROM players
             ORDER BY division_id ASC, display_number ASC
             """
@@ -944,6 +946,7 @@ class SqliteTournamentRepository:
                     display_number=int(player_row[2]),
                     details=details,
                     status=PlayerStatus(str(player_row[7])),
+                    fixed_board_number=(None if player_row[12] is None else int(player_row[12])),
                 )
                 players_by_division.setdefault(division_key, []).append(player)
 

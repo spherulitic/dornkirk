@@ -123,8 +123,8 @@ def test_failed_v2_migration_rolls_back_schema_changes_and_history() -> None:
     ]
 
     connection.execute("DROP TABLE rounds")
-    assert apply_migrations(connection, MIGRATIONS) == 5
-    assert _migration_versions(connection) == [1, 2, 3, 4, 5]
+    assert apply_migrations(connection, MIGRATIONS) == 6
+    assert _migration_versions(connection) == [1, 2, 3, 4, 5, 6]
     tables = _tables(connection)
     assert {"rounds", "round_participants", "boards", "board_outcomes", "standalone_outcomes"} <= (
         tables

@@ -22,6 +22,8 @@ from dornkirk.application.registry import (
     AddPlayerInput,
     AddWespaPlayerInput,
     ApplyWespaPlayerRecordInput,
+    AssignPlayerBoardInput,
+    ClearPlayerBoardInput,
     CompleteTournamentInput,
     ConvertGameToByeForfeitInput,
     CorrectByeForfeitSpreadInput,
@@ -317,6 +319,33 @@ class TournamentService:
         return self._execute(
             "renumber_player",
             RenumberPlayerInput(player_id=player_id, display_number=display_number),
+            context,
+        )
+
+    def assign_player_board(
+        self,
+        player_id: PlayerId,
+        board_number: int,
+        *,
+        context: RequestContext,
+    ) -> Tournament:
+        """Assign a player an unchanging board number for the tournament."""
+        return self._execute(
+            "assign_player_board",
+            AssignPlayerBoardInput(player_id=player_id, board_number=board_number),
+            context,
+        )
+
+    def clear_player_board(
+        self,
+        player_id: PlayerId,
+        *,
+        context: RequestContext,
+    ) -> Tournament:
+        """Remove a player's fixed board assignment."""
+        return self._execute(
+            "clear_player_board",
+            ClearPlayerBoardInput(player_id=player_id),
             context,
         )
 

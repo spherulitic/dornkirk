@@ -189,6 +189,8 @@ def _render_scorecard(card: ScorecardReport) -> str:
         meta.append(card.country)
     if card.wespa_id:
         meta.append(f"WESPA {card.wespa_id}")
+    if card.fixed_board:
+        meta.append(f"fixed board {card.fixed_board}")
     meta.append(card.validation)
     parts = [
         f'<section class="card scorecard"><h3>{_e(card.division_name)} '
