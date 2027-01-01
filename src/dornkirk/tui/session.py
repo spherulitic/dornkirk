@@ -239,6 +239,16 @@ class ConversationTurnError:
 
 
 @dataclass(frozen=True, slots=True)
+class ConversationGeneratedArtifact:
+    """One successful HTML report output produced by an assistant turn."""
+
+    output_directory: str
+    index: str
+    files: tuple[str, ...] = ()
+    overwritten: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class ConversationTurn:
     """Framework-independent complete result of one conversation turn."""
 
@@ -255,6 +265,7 @@ class ConversationTurn:
     conflicts: tuple[str, ...]
     ok: bool
     hud_focus: HudFocus | None = None
+    generated_artifacts: tuple[ConversationGeneratedArtifact, ...] = ()
 
     @property
     def pending_notifications(self) -> tuple[ConversationPendingNotification, ...]:
@@ -1561,7 +1572,18 @@ class TournamentSession:
             raise
         except Exception as exc:
             raise SessionError(f"Assistant request failed: {exc}") from exc
-        if turn.pending_count:
+        if turn.generated_artifacts:
+            latest = turn.generated_artifacts[-1]
+            self._artifact_hint = Path(latest.index)
+            self.status_note = (
+                f"Assistant wrote {len(latest.files)} HTML artifact(s) to "
+                f"{latest.output_directory}; press b to open {latest.index}."
+            )
+            if turn.errors:
+                self.status_note += (
+                    f" Assistant error: {turn.errors[0].name} — {turn.errors[0].message}"
+                )
+        elif turn.pending_count:
             bulk_hint = " or 'approve all' / 'reject all'" if turn.pending_count > 1 else ""
             self.status_note = (
                 f"Assistant turn complete: {len(turn.query_artifacts)} query artifact(s), "
@@ -1637,14 +1659,15 @@ class TournamentSession:
                 "--artifacts PATH.",
             )
         if hint.is_dir():
-            for filename in ("report.html", "batch_report.html"):
+            for filename in ("report.html", "batch_report.html", "index.html"):
                 candidate = hint / filename
                 if candidate.is_file():
                     return hint_text, candidate, ""
             return (
                 hint_text,
                 None,
-                f"Artifact directory {hint} does not contain report.html (or batch_report.html).",
+                f"Artifact directory {hint} does not contain report.html, "
+                "batch_report.html, or index.html.",
             )
         if not hint.is_file():
             return hint_text, None, f"Artifact path is not a file or directory: {hint}."

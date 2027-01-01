@@ -502,6 +502,10 @@ def test_controller_artifact_opener_valid_missing_no_hint_and_headless_failures(
     direct_html.write_text("<html>direct</html>", encoding="utf-8")
     empty_dir = tmp_path / "empty"
     empty_dir.mkdir()
+    index_dir = tmp_path / "index-report"
+    index_dir.mkdir()
+    index_report = index_dir / "index.html"
+    index_report.write_text("<html>index</html>", encoding="utf-8")
 
     opened: list[Path] = []
 
@@ -521,6 +525,12 @@ def test_controller_artifact_opener_valid_missing_no_hint_and_headless_failures(
         assert result.resolved_path == str(report)
         assert "Opened artifact externally" in result.message
         assert opened[-1] == report
+
+        session.set_artifact_hint(index_dir)
+        result = session.open_artifact()
+        assert result.opened is True
+        assert result.resolved_path == str(index_report)
+        assert opened[-1] == index_report
 
         session.set_artifact_hint(direct_html)
         result = session.open_artifact()
@@ -560,6 +570,86 @@ def test_controller_artifact_opener_valid_missing_no_hint_and_headless_failures(
         assert "headless" in raised.message
     finally:
         session.close()
+
+
+def test_controller_assistant_writes_html_artifacts_env_flag_precedence_and_errors(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "main.db"
+    create_main_fixture(path)
+    env_dir = tmp_path / "from-env"
+    explicit_dir = tmp_path / "explicit"
+    opened: list[Path] = []
+
+    def recording_opener(target: Path) -> bool:
+        opened.append(target)
+        return True
+
+    def provider() -> ScriptedProvider:
+        return ScriptedProvider(
+            [_tool_turn(_call("write", "write_html_artifacts")), _final("Wrote reports.")]
+        )
+
+    before = _read_state(path)
+    gateway = build_default_assistant_gateway(
+        {"DORNKIRK_ARTIFACT_DIR": str(env_dir)},
+        provider=provider(),
+    )
+    session = TournamentSession(
+        assistant=gateway,
+        artifact_opener=recording_opener,
+    )
+    try:
+        session.open_tournament(path)
+        turn = session.send_conversation_message("Write the HTML reports.")
+        assert turn.ok
+        assert len(turn.generated_artifacts) == 1
+        generated = turn.generated_artifacts[0]
+        assert generated.output_directory == str(env_dir)
+        assert generated.index == str(env_dir / "index.html")
+        assert (env_dir / "index.html").is_file()
+        assert (env_dir / "pairings-open-01.html").is_file()
+        assert (env_dir / "scorecard-open-alice.html").is_file()
+        assert session.artifact_hint == env_dir / "index.html"
+        assert "HTML artifact" in session.status_note
+        assert "press b to open" in session.status_note
+        result = session.open_artifact()
+        assert result.opened is True
+        assert opened[-1] == env_dir / "index.html"
+        assert _read_state(path) == before
+    finally:
+        session.close()
+
+    explicit_gateway = build_default_assistant_gateway(
+        {"DORNKIRK_ARTIFACT_DIR": str(tmp_path / "ignored")},
+        provider=provider(),
+        artifact_directory=explicit_dir,
+    )
+    explicit_session = TournamentSession(assistant=explicit_gateway)
+    try:
+        explicit_session.open_tournament(path)
+        turn = explicit_session.send_conversation_message("Write the HTML reports.")
+        assert turn.ok
+        assert turn.generated_artifacts[0].output_directory == str(explicit_dir)
+        assert (explicit_dir / "index.html").is_file()
+        assert not (tmp_path / "ignored").exists()
+        assert _read_state(path) == before
+    finally:
+        explicit_session.close()
+
+    unconfigured = TournamentSession(
+        assistant=build_default_assistant_gateway({}, provider=provider())
+    )
+    try:
+        unconfigured.open_tournament(path)
+        turn = unconfigured.send_conversation_message("Write the HTML reports.")
+        assert turn.ok is False
+        assert turn.generated_artifacts == ()
+        assert turn.errors
+        assert "not configured" in turn.errors[0].message
+        assert _read_state(path) == before
+    finally:
+        unconfigured.close()
 
 
 # ---------------------------------------------------------------------------
@@ -1260,6 +1350,8 @@ def test_help_documents_conversation_and_artifact_shortcuts(tmp_path: Path) -> N
             assert "E8.3" not in help_text
             assert "conversation arrives" not in help_text.lower()
             assert "DORNKIRK_LLM_API_KEY" in help_text
+            assert "--artifact-dir" in help_text
+            assert "DORNKIRK_ARTIFACT_DIR" in help_text
             await _press(pilot, "escape")
 
     asyncio.run(scenario())

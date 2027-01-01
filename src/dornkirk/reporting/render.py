@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import html
+import os
+import tempfile
+import unicodedata
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -55,16 +59,133 @@ class ReportPaths:
 
     output_directory: Path
     index: Path
-    pairings: Path
-    standings: Path
-    scorecards: Path
+    pairings: tuple[Path, ...]
+    standings: tuple[Path, ...]
+    scorecards: tuple[Path, ...]
+    overwritten: tuple[Path, ...] = ()
+
+    @property
+    def files(self) -> tuple[Path, ...]:
+        """All generated files with the index first, in deterministic order."""
+        return (self.index, *self.pairings, *self.standings, *self.scorecards)
+
+
+@dataclass(frozen=True, slots=True)
+class _PairingPage:
+    division: PairingsDivisionReport
+    round: PairingRoundReport
+    filename: str
+
+
+@dataclass(frozen=True, slots=True)
+class _StandingsPage:
+    division: StandingsDivisionReport
+    filename: str
+
+
+@dataclass(frozen=True, slots=True)
+class _ScorecardPage:
+    card: ScorecardReport
+    filename: str
+
+
+@dataclass(frozen=True, slots=True)
+class _DivisionLayout:
+    name: str
+    slug: str
+    pairings: tuple[_PairingPage, ...]
+    standings: _StandingsPage
+    scorecards: tuple[_ScorecardPage, ...]
 
 
 def _e(value: object) -> str:
     return html.escape(str(value), quote=True)
 
 
-def _page(title: str, tournament_name: str, ruleset: str, state_version: int, body: str) -> str:
+def _slug(value: str, fallback: str) -> str:
+    normalized = unicodedata.normalize("NFKD", value)
+    ascii_text = normalized.encode("ascii", "ignore").decode("ascii")
+    slug = "".join(character for character in ascii_text.lower() if character.isalnum())
+    return slug or fallback
+
+
+def _unique_slug(base: str, ordinal: int, used: set[str]) -> str:
+    slug = base
+    if slug in used:
+        slug = f"{base}-{ordinal}"
+        suffix = ordinal
+        while slug in used:
+            suffix += 1
+            slug = f"{base}-{suffix}"
+    used.add(slug)
+    return slug
+
+
+def _build_layout(bundle: ReportBundle) -> tuple[_DivisionLayout, ...]:
+    standings_by_name = {division.division_name: division for division in bundle.standings}
+    cards_by_division: dict[str, list[ScorecardReport]] = {}
+    for card in bundle.scorecards:
+        cards_by_division.setdefault(card.division_name, []).append(card)
+
+    layouts: list[_DivisionLayout] = []
+    used_division_slugs: set[str] = set()
+    for ordinal, division in enumerate(bundle.pairings, start=1):
+        slug = _unique_slug(
+            _slug(division.division_name, f"division-{ordinal}"),
+            ordinal,
+            used_division_slugs,
+        )
+        standings = standings_by_name.get(
+            division.division_name,
+            StandingsDivisionReport(division_name=division.division_name, rows=()),
+        )
+        pairing_pages = tuple(
+            _PairingPage(
+                division=division,
+                round=round_,
+                filename=f"pairings-{slug}-{round_.round_number:02d}.html",
+            )
+            for round_ in division.rounds
+        )
+        cards = cards_by_division.get(division.division_name, [])
+        card_bases = [_slug(card.player_name, f"player-{card.player_number}") for card in cards]
+        counts = Counter(card_bases)
+        used_card_slugs: set[str] = set()
+        card_pages: list[_ScorecardPage] = []
+        for card, base in zip(cards, card_bases, strict=True):
+            player_slug = f"{base}-{card.player_number}" if counts[base] > 1 else base
+            player_slug = _unique_slug(player_slug, card.player_number, used_card_slugs)
+            card_pages.append(
+                _ScorecardPage(
+                    card=card,
+                    filename=f"scorecard-{slug}-{player_slug}.html",
+                )
+            )
+        layouts.append(
+            _DivisionLayout(
+                name=division.division_name,
+                slug=slug,
+                pairings=pairing_pages,
+                standings=_StandingsPage(
+                    division=standings,
+                    filename=f"standings-{slug}.html",
+                ),
+                scorecards=tuple(card_pages),
+            )
+        )
+    return tuple(layouts)
+
+
+def _page(
+    title: str,
+    tournament_name: str,
+    ruleset: str,
+    state_version: int,
+    body: str,
+    *,
+    include_nav: bool = True,
+) -> str:
+    nav = f"{_nav()}\n" if include_nav else ""
     return (
         "<!doctype html>\n"
         '<html lang="en">\n<head>\n<meta charset="utf-8">\n'
@@ -74,31 +195,60 @@ def _page(title: str, tournament_name: str, ruleset: str, state_version: int, bo
         f'<header class="page"><h1>{_e(title)}</h1>'
         f'<div class="meta">{_e(tournament_name)} &middot; '
         f"{_e(ruleset)} &middot; state version {state_version}</div></header>\n"
-        f"{_nav()}\n{body}\n</main>\n</body>\n</html>\n"
+        f"{nav}{body}\n</main>\n</body>\n</html>\n"
     )
 
 
 def _nav() -> str:
-    return (
-        '<nav><a href="index.html">Index</a> <a href="pairings.html">Pairings</a> '
-        '<a href="standings.html">Standings</a> '
-        '<a href="scorecards.html">Scorecards</a></nav>'
+    return '<nav><a href="index.html">Index</a></nav>'
+
+
+def _render_index_layout(bundle: ReportBundle, layout: tuple[_DivisionLayout, ...]) -> str:
+    if not layout:
+        body = "<h2>Reports</h2>\n<p>There are no divisions.</p>\n"
+    else:
+        parts = ["<h2>Reports</h2>\n"]
+        for division in layout:
+            parts.append(f'<h2>{_e(division.name)}</h2>\n<ul class="plain">\n')
+            standings = division.standings.filename
+            parts.append(
+                f'<li><a href="{_e(standings)}">Standings — {_e(division.name)}</a></li>\n'
+            )
+            if division.pairings:
+                parts.append('<li>Pairings:\n<ul class="plain">\n')
+                for pairing in division.pairings:
+                    parts.append(
+                        f'<li><a href="{_e(pairing.filename)}">Round '
+                        f"{pairing.round.round_number} ({_e(pairing.round.status)})</a></li>\n"
+                    )
+                parts.append("</ul>\n</li>\n")
+            else:
+                parts.append("<li>Pairings: no rounds have been created.</li>\n")
+            if division.scorecards:
+                parts.append('<li>Scorecards:\n<ul class="plain">\n')
+                for scorecard in division.scorecards:
+                    card = scorecard.card
+                    label = f"#{card.player_number} {card.player_name}"
+                    parts.append(f'<li><a href="{_e(scorecard.filename)}">{_e(label)}</a></li>\n')
+                parts.append("</ul>\n</li>\n")
+            else:
+                parts.append("<li>Scorecards: no players are in this division.</li>\n")
+            parts.append("</ul>\n")
+        body = "".join(parts)
+    return _page(
+        "Tournament reports",
+        bundle.tournament_name,
+        bundle.ruleset,
+        bundle.state_version,
+        body,
+        include_nav=False,
     )
 
 
 def render_index(bundle: ReportBundle) -> str:
     """Render the report navigation page."""
 
-    body = (
-        '<h2>Reports</h2>\n<ul class="plain">\n'
-        '<li><a href="pairings.html">Pairings by division and round</a></li>\n'
-        '<li><a href="standings.html">Standings by division</a></li>\n'
-        '<li><a href="scorecards.html">Printable player scorecards</a></li>\n'
-        "</ul>\n"
-    )
-    return _page(
-        "Tournament reports", bundle.tournament_name, bundle.ruleset, bundle.state_version, body
-    )
+    return _render_index_layout(bundle, _build_layout(bundle))
 
 
 def _render_pairings_division(division: PairingsDivisionReport) -> str:
@@ -138,7 +288,7 @@ def _render_pairing_round(round_: PairingRoundReport) -> str:
 
 
 def render_pairings(bundle: ReportBundle) -> str:
-    """Render all division pairing sheets."""
+    """Render all division pairing sheets in one page."""
 
     if not bundle.pairings:
         body = "<h2>Pairings</h2>\n<p>There are no divisions.</p>\n"
@@ -172,7 +322,7 @@ def _render_standings_division(division: StandingsDivisionReport) -> str:
 
 
 def render_standings(bundle: ReportBundle) -> str:
-    """Render all division standings."""
+    """Render all division standings in one page."""
 
     if not bundle.standings:
         body = "<h2>Standings</h2>\n<p>There are no divisions.</p>\n"
@@ -209,7 +359,7 @@ def _render_scorecard(card: ScorecardReport) -> str:
 
 
 def render_scorecards(bundle: ReportBundle) -> str:
-    """Render printable scorecards for every player."""
+    """Render printable scorecards for every player in one page."""
 
     if not bundle.scorecards:
         body = "<h2>Scorecards</h2>\n<p>There are no players.</p>\n"
@@ -218,22 +368,104 @@ def render_scorecards(bundle: ReportBundle) -> str:
     return _page("Scorecards", bundle.tournament_name, bundle.ruleset, bundle.state_version, body)
 
 
-def write_report_bundle(bundle: ReportBundle, output_directory: Path) -> ReportPaths:
-    """Write all report HTML files into ``output_directory``."""
+def _render_pages(
+    bundle: ReportBundle,
+) -> tuple[
+    list[tuple[str, str]],
+    tuple[str, ...],
+    tuple[str, ...],
+    tuple[str, ...],
+]:
+    layout = _build_layout(bundle)
+    pages: list[tuple[str, str]] = [("index.html", _render_index_layout(bundle, layout))]
+    pairings: list[str] = []
+    standings: list[str] = []
+    scorecards: list[str] = []
+    for division in layout:
+        for pairing in division.pairings:
+            pages.append(
+                (
+                    pairing.filename,
+                    _page(
+                        f"Pairings — {division.name} — Round {pairing.round.round_number}",
+                        bundle.tournament_name,
+                        bundle.ruleset,
+                        bundle.state_version,
+                        _render_pairing_round(pairing.round),
+                    ),
+                )
+            )
+            pairings.append(pairing.filename)
+        pages.append(
+            (
+                division.standings.filename,
+                _page(
+                    f"Standings — {division.name}",
+                    bundle.tournament_name,
+                    bundle.ruleset,
+                    bundle.state_version,
+                    _render_standings_division(division.standings.division),
+                ),
+            )
+        )
+        standings.append(division.standings.filename)
+        for scorecard in division.scorecards:
+            pages.append(
+                (
+                    scorecard.filename,
+                    _page(
+                        f"Scorecard — {scorecard.card.player_name}",
+                        bundle.tournament_name,
+                        bundle.ruleset,
+                        bundle.state_version,
+                        _render_scorecard(scorecard.card),
+                    ),
+                )
+            )
+            scorecards.append(scorecard.filename)
+    return pages, tuple(pairings), tuple(standings), tuple(scorecards)
 
+
+def write_report_bundle(bundle: ReportBundle, output_directory: Path) -> ReportPaths:
+    """Write deterministic split report HTML files, overwriting matching files."""
+
+    output_directory = Path(output_directory)
+    if output_directory.exists() and not output_directory.is_dir():
+        raise NotADirectoryError(f"Report output path is not a directory: {output_directory}")
     output_directory.mkdir(parents=True, exist_ok=True)
-    index = output_directory / "index.html"
-    pairings = output_directory / "pairings.html"
-    standings = output_directory / "standings.html"
-    scorecards = output_directory / "scorecards.html"
-    index.write_text(render_index(bundle), encoding="utf-8", newline="\n")
-    pairings.write_text(render_pairings(bundle), encoding="utf-8", newline="\n")
-    standings.write_text(render_standings(bundle), encoding="utf-8", newline="\n")
-    scorecards.write_text(render_scorecards(bundle), encoding="utf-8", newline="\n")
+    page_texts, pairings, standings, scorecards = _render_pages(bundle)
+    targets = [(output_directory / filename, content) for filename, content in page_texts]
+    for target, _content in targets:
+        if target.exists() and target.is_dir():
+            raise IsADirectoryError(f"Report target is a directory: {target}")
+    overwritten = tuple(target for target, _content in targets if target.exists())
+    staged: list[tuple[Path, Path]] = []
+    try:
+        for target, content in targets:
+            handle_fd, temporary = tempfile.mkstemp(
+                prefix=".dornkirk-report-",
+                suffix=".tmp",
+                dir=output_directory,
+            )
+            temporary_path = Path(temporary)
+            try:
+                with os.fdopen(handle_fd, "w", encoding="utf-8", newline="\n") as handle:
+                    handle.write(content)
+            except BaseException:
+                temporary_path.unlink(missing_ok=True)
+                raise
+            staged.append((temporary_path, target))
+        for temporary_path, target in staged:
+            os.replace(temporary_path, target)
+    except BaseException:
+        for temporary_path, _target in staged:
+            temporary_path.unlink(missing_ok=True)
+        raise
     return ReportPaths(
         output_directory=output_directory,
-        index=index,
-        pairings=pairings,
-        standings=standings,
-        scorecards=scorecards,
+        index=output_directory / "index.html",
+        pairings=tuple(output_directory / filename for filename in pairings),
+        standings=tuple(output_directory / filename for filename in standings),
+        scorecards=tuple(output_directory / filename for filename in scorecards),
+        overwritten=overwritten,
     )

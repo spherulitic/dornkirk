@@ -71,30 +71,37 @@ and a single SQLite tournament file, a client can:
   semantics, no group rollback or silent replanning);
 - expose registry-derived assistant tools through `dornkirk.assistant`: 47 registered
   operations generate 6 read-only `query_<operation>` and 24 pending-only
-  `propose_<operation>` tools plus five deterministic reference/display tools and 17
+  `propose_<operation>` tools plus five deterministic reference/display tools and 18
   immediate workflows (`add_player_with_wespa`, `verify_player_with_wespa`,
   `start_tournament`, `create_round`, `pair_round`, `record_game_result`,
   `record_no_show`, `set_draft_round`, `add_draft_board`, `remove_draft_board`,
   `set_draft_board_players`, `set_draft_board_number`, `set_draft_board_first_player`,
   `add_draft_standalone_outcome`, `remove_draft_standalone_outcome`,
-  `assign_player_board`, `clear_player_board`). The model-facing proposal tools for
+  `assign_player_board`, `clear_player_board`, `write_html_artifacts`). The
+  model-facing proposal tools for
   `add_player`, `apply_wespa_player_record`, `start_tournament`, `create_round`,
   `pair_round`, `record_game_result`, `record_no_show`, the eight draft-board/round
   operations, and the two fixed-board operations are deliberately hidden. New results,
-  pairings, draft edits, and fixed-board assignments execute immediately without
-  approval; corrections remain approval-gated. Tool schemas use
+  pairings, draft edits, fixed-board assignments, and no-argument
+  operator-authorized split report output execute immediately without approval;
+  corrections remain approval-gated. Tool schemas use
   schema/type-driven JSON decoding into frozen E6 input contracts, discriminator/context
   handling for pairing and E4 plan option unions, bounded deterministic JSON results with
   explicit truncation metadata and retrievable full results, and an offline scripted/fake
-  provider. No general confirm/execute, raw SQL, shell, filesystem, or provider-SDK tool
-  is exposed; the immediate workflows are the only direct assistant mutations and use the
-  shared application boundaries (setup registration uses the read-only injected WESPA
-  directory adapter);
+  provider. No general confirm/execute, raw SQL, shell, arbitrary filesystem, or
+  provider-SDK tool is exposed; the immediate workflows are the only direct assistant
+  mutations and use the shared application boundaries (setup registration uses the
+  read-only injected WESPA directory adapter; HTML report output uses the injected
+  operator-authorized report writer);
 - run grounded assistant sessions through `dornkirk.assistant`: `AssistantSession` binds
   the shared `TournamentService`/`ProposalClient`, E7.2 tool runtime, fake/scripted or
   caller-supplied provider, and assistant-attributed context in a bounded non-streaming
   turn loop with memory-only conversation history and configurable tournament/division/
-  round scoping. It returns structured `AssistantTurnResult` artifacts (prose separately
+  round scoping. An optional injected `HtmlReportWriter` enables the no-argument immediate
+  `write_html_artifacts` workflow to write the split report pages into one authorized
+  directory, overwriting matching generated files and returning the index/file list without
+  changing tournament state or audit history; when no writer is injected the tool returns
+  a clear configuration error. It returns structured `AssistantTurnResult` artifacts (prose separately
   from full query/engine results and bounded model messages), deterministic reference
   clarifications/candidates, pending proposal/group IDs+previews, same-board conflict
   clarifications, and typed provider/tool/bound errors. Multiple proposal calls in one
@@ -102,7 +109,8 @@ and a single SQLite tournament file, a client can:
   withheld/reported without blocking unrelated valid items; general confirmation/execution
   remains external via `ProposalClient` and never requires another model call. The
   immediate workflows (WESPA-first setup add/verify, non-destructive start, create/pair
-  round, draft edits, fixed board assignments, and first-time result/no-show recording) execute with assistant attribution and
+  round, draft edits, fixed board assignments, first-time result/no-show recording, and
+  split HTML report output) execute with assistant attribution/operator authorization and
   return completed results instead of pending proposals. `pair_round` auto-creates missing
   draft rounds; pairing only requested rounds leaves other planned rounds unpaired.
   Correction operations remain pending approval;
@@ -148,10 +156,14 @@ and a single SQLite tournament file, a client can:
   with a clear status; structured views, score entry, pending review, and artifact opening
   all work offline/provider-unavailable. Conversation history is memory-only and reset
   per opened/closed/switched tournament; keys/transcripts never enter the DB/artifacts/
-  repo. Open a configured `--artifacts` HTML file or simulation/batch run directory
-  (`report.html`/`batch_report.html`) externally with `b`/the visible button through an
-  injectable/patchable system-browser opener boundary, with clear no-hint/missing/headless
-  messages and no in-terminal HTML viewer. Textual is installed only through the optional
+  repo. Open a configured `--artifacts` HTML file, generated report directory
+  (`index.html`), or simulation/batch run directory (`report.html`/`batch_report.html`)
+  externally with `b`/the visible button through an injectable/patchable system-browser
+  opener boundary, with clear no-hint/missing/headless messages and no in-terminal HTML
+  viewer. Authorize assistant HTML report output with `--artifact-dir DIR` or
+  `DORNKIRK_ARTIFACT_DIR` (explicit flag wins); the immediate `write_html_artifacts`
+  workflow overwrites matching generated files inside that directory and updates the TUI
+  artifact hint to `index.html`. Textual is installed only through the optional
   `tui` extra (and dev dependency group), never imported by engine/application/simulation/
   assistant/cli modules, widgets/panes never access SQLite or assistant SDKs directly, and
   generated artifacts stay separate from tournament DB/TUI data paths;
@@ -214,8 +226,8 @@ Remaining limitations:
   BYOK OpenAI-compatible/DeepSeek adapter plus offline/live evaluation harness. General
   proposals still require external confirmation via the shared `ProposalClient`; only the
   explicit immediate workflows (WESPA setup add/verify, non-destructive start, create/pair
-  round, draft-board/round edits, fixed-board assignment/clear, and new result/no-show
-  recording) execute immediately.
+  round, draft-board/round edits, fixed-board assignment/clear, new result/no-show
+  recording, and operator-authorized split HTML report output) execute immediately.
 - Assistant hosted-provider support is non-streaming only and does not claim offline/local
   model quality or availability; no retrieval over manuals/documents, web front end,
   multi-user/server auth, streaming responses, hosted artifact service, or autonomous
@@ -261,6 +273,9 @@ uv run --extra tui python -m dornkirk.tui --new /tmp/new-tournament.db
 # Enable external artifact opening for an HTML file or run directory:
 uv run --extra tui python -m dornkirk.tui /tmp/dornkirk-e4/run/tournament.db \
   --artifacts /tmp/dornkirk-e4/run
+# Authorize the assistant to write HTML reports into a directory:
+uv run --extra tui python -m dornkirk.tui /tmp/dornkirk-e4/run/tournament.db \
+  --artifact-dir /tmp/dornkirk-e4/reports
 ```
 
 To enable the conversation pane with a BYOK OpenAI-compatible/DeepSeek model, export the
@@ -375,8 +390,9 @@ focus to the shell view.
   explicit operator confirmation; chat `/approve`-style replies use the same
   confirmation path with no model call. The immediate workflows are the deliberate
   exception: setup add/verify, non-destructive start_tournament, create_round/pair_round,
-  draft board/round edits, fixed board assign/clear, and new
-  `record_game_result`/`record_no_show` execute immediately with assistant attribution (setup adds unverified on outage/ambiguity so the start gate remains
+  draft board/round edits, fixed board assign/clear, new
+  `record_game_result`/`record_no_show`, and `write_html_artifacts` execute immediately
+  with assistant attribution/operator authorization (setup adds unverified on outage/ambiguity so the start gate remains
   authoritative; pair_round auto-creates missing rounds). Corrections to already-entered
   results use CONFIRM and explicitly ask for approval. No general confirm/execute tool is
   exposed. Provider
@@ -419,12 +435,16 @@ focus to the shell view.
   (never SQLite/SQL or assistant SDKs); Textual is optional and future web clients can
   reuse the same application/proposal/assistant contracts.
 - **Artifact opening (`b` / button):** resolves the configured `--artifacts`/session hint
-  (HTML file or directory with `report.html`, then `batch_report.html`) and opens it
-  externally through the injectable `artifact_opener` boundary (default
+  (HTML file or directory with `report.html`, then `batch_report.html`, then `index.html`)
+  and opens it externally through the injectable `artifact_opener` boundary (default
   `webbrowser.open` with a file URI); tests always stub the opener and never launch a real
-  browser. Missing hint, missing path, directory without a report, opener returning false,
-  or opener/headless exceptions show clear status messages; no in-terminal HTML viewer is
-  required and simulation artifact generation has no TUI dependency.
+  browser. `write_html_artifacts` requires an operator-authorized directory supplied by
+  `--artifact-dir` or `DORNKIRK_ARTIFACT_DIR` (flag wins), overwrites only generated report
+  files there, and updates the session hint to the new `index.html`. Missing hint, missing
+  path, directory without a report, unconfigured writer, non-directory target, permission
+  error, opener returning false, or opener/headless exceptions show clear status/structured
+  messages; no in-terminal HTML viewer is required and simulation artifact generation has no
+  TUI dependency.
 
 Run the deterministic assistant evaluation corpus (offline, scripted providers, no API key
 or network) and print the structured JSON summary:
@@ -504,10 +524,17 @@ Generated `*.db` tournament files and artifact output directories (`artifacts/`,
 self-contained HTML renderers with inline CSS, escaping, deterministic ordering, and print
 rules. `dornkirk.application.reporting.build_report_bundle(tournament)` builds the view
 models from one immutable tournament snapshot and official rules-profile standings;
-renderers never recalculate standings. `write_tournament_reports(tournament, output)`
-writes `index.html`, `pairings.html`, `standings.html`, and `scorecards.html`.
+renderers never recalculate standings. `write_tournament_reports(tournament, output)` writes split pages:
+`index.html`, `pairings-<division>-<round>.html` (zero-padded round),
+`standings-<division>.html`, and `scorecard-<division>-<player>.html`. Lowercase ASCII
+slugs strip accents and punctuation; collisions and empty slugs receive stable numeric
+suffixes. `index.html` is rebuilt with links to all current pages. Writes are staged and
+atomically replace matching generated files while preserving unrelated files.
 `python -m dornkirk.cli reports DATABASE --output DIR` does this read-only for a real
-SQLite file and refuses a non-empty target directory. Pairing sheets cover every division,
+SQLite file; it accepts existing directories and overwrites matching report files (including
+`index.html`, so newly created round/player links are included), while non-directory output
+paths fail clearly. `HtmlReportWriter` confines assistant output to one resolved,
+operator-authorized directory. Pairing sheets cover every division,
 round, board, first-player orientation, bye/forfeit, and current result; standings show
 official rank, points, spread, W/D/L, byes, forfeits, and games; scorecards show each
 player's rounds, opponents, results, scores, rating/country/WESPA id/validation status.
@@ -1121,7 +1148,7 @@ round scope identifiers as prompt context—never a cached authoritative snapsho
 turn builds stable testable system instructions (`ASSISTANT_SYSTEM_INSTRUCTIONS` /
 `build_session_instructions`), conversation history, and E7.2 tool definitions; calls the
 provider; executes read-only query/reference/display tools, pending-only general proposal
-tools, and immediate workflows (WESPA setup, start, create/pair round, draft edits, fixed boards, new result/no-show);
+tools, and immediate workflows (WESPA setup, start, create/pair round, draft edits, fixed boards, new result/no-show, HTML reports);
 pair_round creates missing draft rounds immediately; appends bounded tool-result messages;
 and
 iterates to final assistant text or a typed structured failure. `SessionBounds` limits
@@ -1150,7 +1177,7 @@ The session never invokes general confirmation/execution; external callers confi
 pending proposals/groups through the shared `ProposalClient` even when the session/provider
 is gone, and pending work stays session-scoped while confirmed audit entries retain
 assistant attribution, `proposal_id`, and group metadata. The deliberate exception is the
-immediate workflows (WESPA setup, start, create/pair round, draft edits, fixed boards, new result/no-show), which
+immediate workflows (WESPA setup, start, create/pair round, draft edits, fixed boards, new result/no-show, HTML reports), which
 call deterministic application operations immediately and record direct
 assistant-attributed audit entries; corrections and other deliberate operations remain
 approval-gated. No transcript persistence

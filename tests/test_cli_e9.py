@@ -95,12 +95,32 @@ def test_cli_reports_and_export_tou_commands(
     reports = tmp_path / "reports"
     assert cli.main(["reports", str(database), "--output", str(reports)]) == 0
     output = capsys.readouterr().out
-    assert "pairings.html" in output
-    assert (reports / "index.html").exists()
-    assert (reports / "pairings.html").exists()
-    refused = cli.main(["reports", str(database), "--output", str(reports)])
-    assert refused == 1
-    assert "refusing to write reports into a non-empty target" in capsys.readouterr().err
+    assert "pairings-open-01.html" in output
+    assert "standings-open.html" in output
+    assert "scorecard-open-player1.html" in output
+    index_path = reports / "index.html"
+    assert index_path.exists()
+    assert (reports / "pairings-open-01.html").exists()
+    assert (reports / "scorecard-open-player2.html").exists()
+    assert "pairings-open-01.html" in index_path.read_text(encoding="utf-8")
+    (reports / "pairings-open-01.html").write_text("stale", encoding="utf-8")
+    assert cli.main(["reports", str(database), "--output", str(reports)]) == 0
+    overwritten_output = capsys.readouterr().out
+    assert "index.html" in overwritten_output
+    assert "Round 1" in (reports / "pairings-open-01.html").read_text(encoding="utf-8")
+    (tmp_path / "not-a-directory").write_text("file", encoding="utf-8")
+    assert (
+        cli.main(
+            [
+                "reports",
+                str(database),
+                "--output",
+                str(tmp_path / "not-a-directory"),
+            ]
+        )
+        == 1
+    )
+    assert "not a directory" in capsys.readouterr().err
 
     tou = tmp_path / "tou"
     assert (

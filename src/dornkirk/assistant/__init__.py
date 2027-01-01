@@ -1,7 +1,8 @@
 """Provider-independent assistant core: tools, decoding, bounds, and runtime.
 
 The core is provider-independent and contains no provider SDK, SQLite access,
-shell, filesystem, TUI, or model-confirmation capability. Tools generated from the
+shell, direct filesystem access, TUI, or model-confirmation capability; report output
+uses an injected application writer. Tools generated from the
 E6 registry plus deterministic reference tools can query current state, resolve
 references, or create pending proposals only. The opt-in BYOK OpenAI-compatible
 adapter uses stdlib HTTP/JSON in its own module; the evaluation harness runs
@@ -109,11 +110,13 @@ from dornkirk.assistant.tools import (
     RESOLVE_DIVISION_TOOL,
     RESOLVE_PLAYER_TOOL,
     START_TOURNAMENT_TOOL,
+    WRITE_HTML_ARTIFACTS_TOOL,
     ListDivisionCandidatesInput,
     ListPlayerCandidatesInput,
     ResolveDivisionToolInput,
     ResolvePlayerToolInput,
     ToolCatalog,
+    WriteHtmlArtifactsInput,
     default_tool_catalog,
     generate_tools,
     proposal_tool_name,
@@ -176,6 +179,7 @@ __all__ = [
     "RESOLVE_PLAYER_TOOL",
     "START_TOURNAMENT_TOOL",
     "UNTRUSTED_DATA_NOTICE",
+    "WRITE_HTML_ARTIFACTS_TOOL",
     "AssistantBoardConflict",
     "AssistantClarification",
     "AssistantContext",
@@ -242,6 +246,7 @@ __all__ = [
     "UrllibHttpTransport",
     "Usage",
     "UserMessage",
+    "WriteHtmlArtifactsInput",
     "bound_json",
     "build_openai_request_payload",
     "build_session_instructions",

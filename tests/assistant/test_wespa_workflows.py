@@ -104,6 +104,7 @@ def test_catalog_uses_wespa_workflows_and_hides_untrusted_roster_proposals() -> 
         "remove_draft_standalone_outcome",
         "assign_player_board",
         "clear_player_board",
+        "write_html_artifacts",
     }
 
 

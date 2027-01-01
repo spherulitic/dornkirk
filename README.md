@@ -278,6 +278,12 @@ dock.
   unique among active players in a division. When two assigned players meet, the second
   player may choose either assigned board by switching the draft board number before the
   round starts.
+- Asking the assistant to write, save, or update HTML reports writes the current snapshot
+  immediately into the operator-authorized artifact directory and overwrites matching
+  generated files. Authorize that directory at launch with
+  `--artifact-dir ~/tournaments/club-night-reports` or by setting
+  `DORNKIRK_ARTIFACT_DIR` (the explicit flag wins). After a successful write, press `b`
+  to open the refreshed `index.html`.
 - Corrections to already-entered results and other deliberate operations require
   approval. The assistant explicitly asks in chat; reply `approve`/`reject` (or
   `approve N`/`reject N` when several are pending), or `approve all`/`reject all` to
@@ -298,8 +304,9 @@ dock.
 
 ### Opening artifacts
 
-Use `--artifacts PATH` to point at an HTML file or a simulation/batch run directory
-(`report.html`, or `batch_report.html` fallback):
+Use `--artifacts PATH` to point at an HTML file, a generated report directory
+(`index.html`), or a simulation/batch run directory (`report.html`, or
+`batch_report.html` fallback):
 
 ```sh
 uv run --extra tui python -m dornkirk.tui ~/tournaments/club-night.db \
@@ -309,7 +316,19 @@ uv run --extra tui python -m dornkirk.tui ~/tournaments/club-night.db \
 Press `b` or use the visible button to open it externally in your system browser or
 handler. Missing hint/path, missing report, or headless opener failures show clear
 messages. There is no in-terminal HTML viewer, and artifacts stay separate from the
-tournament database.
+tournament database. Assistant-written reports also update this hint to the new
+`index.html`.
+
+To let the assistant write reports during the session, authorize a directory separately
+from the open hint:
+
+```sh
+export DORNKIRK_ARTIFACT_DIR="$HOME/tournaments/club-night-reports"
+# or pass --artifact-dir "$HOME/tournaments/club-night-reports" (takes precedence)
+```
+
+The assistant tool writes no tournament state or audit entries, accepts no arbitrary path
+or HTML content, and never writes outside that authorized directory.
 
 ## Reports, WESPA player checks, and .TOU submission
 
@@ -321,9 +340,15 @@ uv run python -m dornkirk.cli reports ~/tournaments/club-night.db \
   --output ~/tournaments/club-night-reports
 ```
 
-The output directory contains self-contained HTML: `pairings.html`, `standings.html`,
-`scorecards.html`, and `index.html`. It opens in any browser and prints with the browser's
-print command. The TUI `--artifacts` option can point at the report directory.
+The output directory contains separate self-contained HTML pages:
+`index.html` (links to every current page), `pairings-<division>-<round>.html` (for
+example `pairings-open-01.html`), `standings-<division>.html`, and
+`scorecard-<division>-<player>.html` (for example `scorecard-open-chrislipe.html`).
+Names use lowercase ASCII slugs; rounds are zero-padded and duplicate slugs get stable
+numeric suffixes. Re-running `reports` overwrites matching generated files and rebuilds
+`index.html` with links to all current pages, so a newly created round such as
+`pairings-open-02.html` appears without deleting unrelated files. The TUI `--artifacts`
+option can point at the report directory.
 
 Before starting the tournament or making a WESPA submission, resolve every unverified
 player against the public WESPA player directory. New players added through the create
@@ -424,8 +449,10 @@ Optional overrides include `DORNKIRK_LLM_CHAT_COMPLETIONS_URL`,
 Assistant turn bounds default to `DORNKIRK_LLM_MAX_ITERATIONS=16`,
 `DORNKIRK_LLM_MAX_TOOL_CALLS_PER_ITERATION=32`, and `DORNKIRK_LLM_MAX_TOOL_CALLS=64`;
 optional positive-integer environment variables with those names override them for a
-session. Without valid configuration the assistant stays explicitly disconnected; all
-other TUI and headless functions remain usable.
+session. `DORNKIRK_ARTIFACT_DIR` authorizes the assistant report-writing tool's output
+directory (overridden by `--artifact-dir`); reports overwrite matching generated files
+there immediately. Without valid provider configuration the assistant stays explicitly
+disconnected; all other TUI and headless functions remain usable.
 
 Privacy note: a configured provider receives the system instructions, tournament scope
 identifiers, conversation messages, and bounded tool results, which can include player

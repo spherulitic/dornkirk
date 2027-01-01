@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from dornkirk.application.errors import ArtifactOutputError
 from dornkirk.domain import (
     Board,
     ByeForfeitOutcome,
@@ -225,3 +226,28 @@ def write_tournament_reports(tournament: Tournament, output_directory: Path) -> 
     """Build and write deterministic reports for one tournament snapshot."""
 
     return write_report_bundle(build_report_bundle(tournament), output_directory)
+
+
+class HtmlReportWriter:
+    """Write deterministic HTML report artifacts into one authorized directory."""
+
+    def __init__(self, output_directory: Path) -> None:
+        self._output_directory = Path(output_directory).expanduser().resolve()
+
+    @property
+    def output_directory(self) -> Path:
+        """The resolved directory all report files are confined to."""
+        return self._output_directory
+
+    def write(self, tournament: Tournament) -> ReportPaths:
+        """Write the split report bundle, overwriting matching files in place."""
+        if self._output_directory.exists() and not self._output_directory.is_dir():
+            raise ArtifactOutputError(
+                f"Artifact output path is not a directory: {self._output_directory}"
+            )
+        try:
+            return write_tournament_reports(tournament, self._output_directory)
+        except OSError as exc:
+            raise ArtifactOutputError(
+                f"Could not write HTML artifacts to {self._output_directory}: {exc}"
+            ) from exc

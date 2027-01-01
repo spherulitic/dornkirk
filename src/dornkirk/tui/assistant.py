@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable, Mapping
+from pathlib import Path
 
 from dornkirk.application import (
     ChangeSource,
@@ -30,6 +31,7 @@ from dornkirk.application.registration import (
     PlayerDirectory,
     build_default_wespa_directory,
 )
+from dornkirk.application.reporting import HtmlReportWriter
 from dornkirk.assistant import (
     AssistantSession,
     AssistantTurnResult,
@@ -45,6 +47,7 @@ from dornkirk.tui.session import (
     ASSISTANT_CONTEXT,
     AssistantScope,
     ConversationClarificationView,
+    ConversationGeneratedArtifact,
     ConversationPendingNotification,
     ConversationQueryArtifact,
     ConversationTurn,
@@ -58,6 +61,8 @@ type SessionFactory = Callable[
     AssistantSession,
 ]
 type ProviderFactory = Callable[[], Provider]
+
+ARTIFACT_DIR_ENV = "DORNKIRK_ARTIFACT_DIR"
 
 
 def _json_text(value: object) -> str:
@@ -91,6 +96,43 @@ def _error_turn(
         conflicts=(),
         ok=False,
     )
+
+
+def _generated_artifacts_from_result(
+    result: AssistantTurnResult,
+) -> tuple[ConversationGeneratedArtifact, ...]:
+    generated: list[ConversationGeneratedArtifact] = []
+    for execution in result.tool_executions:
+        if not execution.ok or execution.tool_name != "write_html_artifacts":
+            continue
+        raw_result = execution.full_payload.get("result")
+        if not isinstance(raw_result, dict):
+            continue
+        output_directory = raw_result.get("output_directory")
+        index = raw_result.get("index")
+        raw_files = raw_result.get("files")
+        raw_overwritten = raw_result.get("overwritten")
+        if not isinstance(output_directory, str) or not isinstance(index, str):
+            continue
+        files = (
+            tuple(item for item in raw_files if isinstance(item, str))
+            if isinstance(raw_files, list)
+            else ()
+        )
+        overwritten = (
+            tuple(item for item in raw_overwritten if isinstance(item, str))
+            if isinstance(raw_overwritten, list)
+            else ()
+        )
+        generated.append(
+            ConversationGeneratedArtifact(
+                output_directory=output_directory,
+                index=index,
+                files=files,
+                overwritten=overwritten,
+            )
+        )
+    return tuple(generated)
 
 
 def _hud_focus_from_result(result: AssistantTurnResult) -> HudFocus | None:
@@ -166,6 +208,7 @@ class AssistantSessionGateway:
         unavailable_reason: str | None = None,
         wespa_directory: PlayerDirectory | None = None,
         clock: Clock | None = None,
+        artifact_directory: str | Path | None = None,
     ) -> None:
         if provider is not None and provider_factory is not None:
             raise ValueError("provide either provider or provider_factory, not both")
@@ -178,6 +221,11 @@ class AssistantSessionGateway:
         self._wespa_directory = wespa_directory
         self._clock = clock
         self._session_bounds = session_bounds
+        self._artifact_writer = (
+            None
+            if artifact_directory is None or not str(artifact_directory).strip()
+            else HtmlReportWriter(Path(artifact_directory))
+        )
         self._provider_label = provider_label
         self._provider_factory = provider_factory
         self._provider: Provider | None = provider
@@ -255,6 +303,7 @@ class AssistantSessionGateway:
                     session_bounds=self._session_bounds,
                     wespa_directory=self._wespa_directory,
                     clock=self._clock,
+                    artifact_writer=self._artifact_writer,
                 )
             else:
                 session = self._session_factory(
@@ -454,6 +503,7 @@ class AssistantSessionGateway:
             conflicts=conflicts,
             ok=result.ok,
             hud_focus=_hud_focus_from_result(result),
+            generated_artifacts=_generated_artifacts_from_result(result),
         )
 
 
@@ -470,6 +520,7 @@ def build_default_assistant_gateway(
     provider: Provider | None = None,
     wespa_directory: PlayerDirectory | None = None,
     clock: Clock | None = None,
+    artifact_directory: str | Path | None = None,
 ) -> AssistantSessionGateway:
     """Build the default launcher gateway (BYOK when configured, else disconnected).
 
@@ -478,30 +529,39 @@ def build_default_assistant_gateway(
     included in the status.
     """
 
+    source = os.environ if environ is None else environ
+    resolved_artifact_directory = artifact_directory
+    if resolved_artifact_directory is None:
+        raw_artifact_dir = source.get(ARTIFACT_DIR_ENV)
+        if raw_artifact_dir is not None and raw_artifact_dir.strip():
+            resolved_artifact_directory = raw_artifact_dir.strip()
     if provider is not None:
         return AssistantSessionGateway(
             provider=provider,
             wespa_directory=wespa_directory,
             clock=clock,
+            artifact_directory=resolved_artifact_directory,
         )
     if wespa_directory is None:
         wespa_directory = build_default_wespa_directory()
-    source = os.environ if environ is None else environ
     try:
         config = load_openai_compatible_config(source)
         hosted_provider = OpenAICompatibleProvider(config)
         session_bounds = SessionBounds.from_env(source)
     except ProviderError as exc:
-        return AssistantSessionGateway(
+        unavailable_gateway = AssistantSessionGateway(
             unavailable_reason=str(exc),
             wespa_directory=wespa_directory,
             clock=clock,
+            artifact_directory=resolved_artifact_directory,
         )
+        return unavailable_gateway
     except Exception as exc:
         return AssistantSessionGateway(
             unavailable_reason=_provider_error_text(exc),
             wespa_directory=wespa_directory,
             clock=clock,
+            artifact_directory=resolved_artifact_directory,
         )
     label = hosted_provider.public_metadata().get("provider", "openai_compatible")
     return AssistantSessionGateway(
@@ -511,10 +571,12 @@ def build_default_assistant_gateway(
         session_bounds=session_bounds,
         wespa_directory=wespa_directory,
         clock=clock,
+        artifact_directory=resolved_artifact_directory,
     )
 
 
 __all__ = [
+    "ARTIFACT_DIR_ENV",
     "AssistantSessionGateway",
     "ProviderFactory",
     "SessionFactory",
