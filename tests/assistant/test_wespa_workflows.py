@@ -82,6 +82,10 @@ def test_catalog_uses_wespa_workflows_and_hides_untrusted_roster_proposals() -> 
     assert "propose_pair_round" not in names
     assert "propose_record_game_result" not in names
     assert "propose_record_no_show" not in names
+    assert "propose_set_draft_round" not in names
+    assert "propose_set_draft_board_number" not in names
+    assert "propose_set_draft_board_players" not in names
+    assert "propose_assign_player_board" not in names
     assert {tool.name for tool in catalog.list_tools(ToolKind.WORKFLOW)} == {
         "add_player_with_wespa",
         "verify_player_with_wespa",
@@ -90,6 +94,16 @@ def test_catalog_uses_wespa_workflows_and_hides_untrusted_roster_proposals() -> 
         "pair_round",
         "record_game_result",
         "record_no_show",
+        "set_draft_round",
+        "add_draft_board",
+        "remove_draft_board",
+        "set_draft_board_players",
+        "set_draft_board_number",
+        "set_draft_board_first_player",
+        "add_draft_standalone_outcome",
+        "remove_draft_standalone_outcome",
+        "assign_player_board",
+        "clear_player_board",
     }
 
 

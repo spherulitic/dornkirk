@@ -16,6 +16,7 @@ with a credential-safe status instead of crashing.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable, Mapping
 
 from dornkirk.application import (
@@ -485,9 +486,11 @@ def build_default_assistant_gateway(
         )
     if wespa_directory is None:
         wespa_directory = build_default_wespa_directory()
+    source = os.environ if environ is None else environ
     try:
-        config = load_openai_compatible_config(environ)
+        config = load_openai_compatible_config(source)
         hosted_provider = OpenAICompatibleProvider(config)
+        session_bounds = SessionBounds.from_env(source)
     except ProviderError as exc:
         return AssistantSessionGateway(
             unavailable_reason=str(exc),
@@ -505,6 +508,7 @@ def build_default_assistant_gateway(
         provider=hosted_provider,
         model=config.model,
         provider_label=label,
+        session_bounds=session_bounds,
         wespa_directory=wespa_directory,
         clock=clock,
     )

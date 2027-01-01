@@ -230,7 +230,7 @@ def test_e4_simulation_artifacts_reproducibility_and_valid_batch_workflow(
         "seed_derivation": 1,
         "simulation_prng": 1,
         "simulation_runner": 1,
-        "tournament_schema": 5,
+        "tournament_schema": 6,
     }
     plan_section = document["plan"]
     assert isinstance(plan_section, dict)

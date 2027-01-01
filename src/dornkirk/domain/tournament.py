@@ -178,6 +178,7 @@ class Player:
     display_number: int
     details: PlayerDetails
     status: PlayerStatus = PlayerStatus.ACTIVE
+    fixed_board_number: int | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -185,6 +186,12 @@ class Player:
             "display_number",
             _positive_int(self.display_number, "display_number"),
         )
+        if self.fixed_board_number is not None:
+            object.__setattr__(
+                self,
+                "fixed_board_number",
+                _positive_int(self.fixed_board_number, "fixed_board_number"),
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,6 +208,7 @@ class Division:
         players = tuple(sorted(self.players, key=lambda player: player.display_number))
         player_ids: set[PlayerId] = set()
         display_numbers: set[int] = set()
+        fixed_board_numbers: set[int] = set()
         for player in players:
             if player.id in player_ids:
                 raise DuplicateError(
@@ -213,6 +221,13 @@ class Division:
                 )
             player_ids.add(player.id)
             display_numbers.add(player.display_number)
+            if player.status is PlayerStatus.ACTIVE and player.fixed_board_number is not None:
+                if player.fixed_board_number in fixed_board_numbers:
+                    raise DuplicateError(
+                        f"Fixed board number {player.fixed_board_number} appears more than once "
+                        f"among active players in division {self.id}."
+                    )
+                fixed_board_numbers.add(player.fixed_board_number)
         object.__setattr__(self, "players", players)
 
         rounds = tuple(sorted(self.rounds, key=lambda round_: round_.number))
@@ -226,6 +241,49 @@ class Division:
                     f"round {round_.number} references players outside the division",
                 )
         object.__setattr__(self, "rounds", rounds)
+
+
+def _active_fixed_board_map(players: Sequence[Player]) -> dict[PlayerId, int]:
+    return {
+        player.id: player.fixed_board_number
+        for player in players
+        if player.status is PlayerStatus.ACTIVE and player.fixed_board_number is not None
+    }
+
+
+def _second_player_id(board: Board) -> PlayerId:
+    player_1, player_2 = board.players
+    if board.first_player_id == player_1:
+        return player_2
+    if board.first_player_id == player_2:
+        return player_1
+    return player_2
+
+
+def _validate_fixed_board_number(
+    players: Sequence[Player],
+    board_number: int,
+    player_ids: Sequence[PlayerId],
+    *,
+    field: str,
+) -> None:
+    fixed = _active_fixed_board_map(players)
+    allowed = {fixed[player_id] for player_id in player_ids if player_id in fixed}
+    if allowed:
+        if board_number not in allowed:
+            assigned = ", ".join(str(number) for number in sorted(allowed))
+            raise InvalidValueError(
+                field,
+                f"player(s) on this board are assigned to fixed board {assigned}; "
+                f"board number must be {assigned}",
+            )
+        return
+    reserved = set(fixed.values())
+    if board_number in reserved:
+        raise InvalidValueError(
+            field,
+            f"board number {board_number} is reserved by a player's fixed board assignment",
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -509,6 +567,8 @@ class Tournament:
             id=player.id,
             display_number=player.display_number,
             details=details,
+            status=player.status,
+            fixed_board_number=player.fixed_board_number,
         )
         return self._replace_player(division_index, player.id, updated_player)
 
@@ -531,6 +591,63 @@ class Tournament:
             self.divisions[division_index].id,
             display_number,
         )
+
+    def assign_player_board(self, player_id: PlayerId, board_number: int) -> "Tournament":
+        """Assign a player an unchanging board number for the tournament."""
+        if self.status is TournamentStatus.COMPLETED:
+            raise InvalidTransitionError("assign a player board", self.status.value)
+        number = _positive_int(board_number, "fixed_board_number")
+        division_index, player = self._locate_player(player_id)
+        division = self.divisions[division_index]
+        if player.status is PlayerStatus.ACTIVE:
+            for other in division.players:
+                if (
+                    other.id != player.id
+                    and other.status is PlayerStatus.ACTIVE
+                    and other.fixed_board_number == number
+                ):
+                    raise DuplicateError(
+                        f"Fixed board number {number} is already assigned to "
+                        f"player {other.details.name} in division {division.id}."
+                    )
+        updated_player = replace(player, fixed_board_number=number)
+        players = tuple(
+            updated_player if existing.id == player.id else existing
+            for existing in division.players
+        )
+        rounds = self._reflow_draft_rounds(players, division.rounds)
+        updated = Division(
+            id=division.id,
+            name=division.name,
+            players=players,
+            rounds=rounds,
+        )
+        return self._replace_division(division_index, updated)
+
+    def clear_player_board(self, player_id: PlayerId) -> "Tournament":
+        """Remove a player's fixed board assignment."""
+        if self.status is TournamentStatus.COMPLETED:
+            raise InvalidTransitionError("clear a player board", self.status.value)
+        division_index, player = self._locate_player(player_id)
+        if player.fixed_board_number is None:
+            raise InvalidValueError(
+                "fixed_board_number",
+                f"player {player.details.name} has no fixed board assignment",
+            )
+        division = self.divisions[division_index]
+        updated_player = replace(player, fixed_board_number=None)
+        players = tuple(
+            updated_player if existing.id == player.id else existing
+            for existing in division.players
+        )
+        rounds = self._reflow_draft_rounds(players, division.rounds)
+        updated = Division(
+            id=division.id,
+            name=division.name,
+            players=players,
+            rounds=rounds,
+        )
+        return self._replace_division(division_index, updated)
 
     def remove_player(self, player_id: PlayerId) -> "Tournament":
         """Remove a player during setup without renumbering anyone else."""
@@ -675,6 +792,13 @@ class Tournament:
             participants=None,
             pairing_provenance=None,
         )
+        for board in new_round.boards:
+            _validate_fixed_board_number(
+                division.players,
+                board.number,
+                board.players,
+                field="boards",
+            )
         self._require_entries_active(division, new_round)
         return self._with_replaced_round(division_index, round_index, division, new_round)
 
@@ -717,6 +841,12 @@ class Tournament:
         self._require_in_progress("change a draft round")
         division_index, round_index, division, round_ = self._locate_draft_round(
             "add a board to a draft round", division_id, round_number
+        )
+        _validate_fixed_board_number(
+            division.players,
+            board_number,
+            (player_1_id, player_2_id),
+            field="board_number",
         )
         board = Board(
             board_number,
@@ -766,6 +896,12 @@ class Tournament:
         )
         board_index = self._board_index(division_id, round_number, round_, board_number)
         board = round_.boards[board_index]
+        _validate_fixed_board_number(
+            division.players,
+            board.number,
+            (player_1_id, player_2_id),
+            field="board_number",
+        )
         first_player_id = (
             board.first_player_id if board.first_player_id in (player_1_id, player_2_id) else None
         )
@@ -800,7 +936,14 @@ class Tournament:
             "renumber a board in a draft round", division_id, round_number
         )
         board_index = self._board_index(division_id, round_number, round_, board_number)
-        updated_board = replace(round_.boards[board_index], number=new_board_number)
+        existing_board = round_.boards[board_index]
+        _validate_fixed_board_number(
+            division.players,
+            new_board_number,
+            existing_board.players,
+            field="new_board_number",
+        )
+        updated_board = replace(existing_board, number=new_board_number)
         boards = (
             *round_.boards[:board_index],
             updated_board,
@@ -1522,6 +1665,66 @@ class Tournament:
             pairing_provenance=round_.pairing_provenance,
         )
 
+    @staticmethod
+    def _reflow_draft_rounds(
+        players: Sequence[Player],
+        rounds: Sequence[Round],
+    ) -> tuple[Round, ...]:
+        """Renumber draft boards to respect fixed assignments without touching play."""
+        fixed = _active_fixed_board_map(players)
+        if not fixed:
+            return tuple(rounds)
+        reserved = set(fixed.values())
+        updated_rounds: list[Round] = []
+        for round_ in rounds:
+            if round_.status is not RoundStatus.DRAFT or not round_.boards:
+                updated_rounds.append(round_)
+                continue
+            assignments: dict[int, int] = {}
+            unassigned: list[int] = []
+            fixed_used: set[int] = set()
+            for index, board in enumerate(round_.boards):
+                numbers = [fixed[player_id] for player_id in board.players if player_id in fixed]
+                if not numbers:
+                    unassigned.append(index)
+                    continue
+                if len(numbers) == 2 and numbers[0] != numbers[1]:
+                    second = _second_player_id(board)
+                    default = fixed.get(second, numbers[0])
+                    desired = board.number if board.number in set(numbers) else default
+                else:
+                    desired = numbers[0]
+                assignments[index] = desired
+                fixed_used.add(desired)
+            taken = set(reserved) | fixed_used
+            for index in unassigned:
+                current = round_.boards[index].number
+                if current not in taken:
+                    desired = current
+                else:
+                    desired = 1
+                    while desired in taken:
+                        desired += 1
+                assignments[index] = desired
+                taken.add(desired)
+            if all(assignments[index] == board.number for index, board in enumerate(round_.boards)):
+                updated_rounds.append(round_)
+                continue
+            boards = tuple(
+                replace(board, number=assignments[index])
+                for index, board in enumerate(round_.boards)
+            )
+            updated_rounds.append(
+                Round(
+                    number=round_.number,
+                    boards=boards,
+                    standalone_outcomes=round_.standalone_outcomes,
+                    participants=None,
+                    pairing_provenance=round_.pairing_provenance,
+                )
+            )
+        return tuple(updated_rounds)
+
     def _replace_division(self, index: int, division: Division) -> "Tournament":
         divisions = (*self.divisions[:index], division, *self.divisions[index + 1 :])
         return replace(
@@ -1567,6 +1770,8 @@ class Tournament:
             id=player.id,
             display_number=display_number,
             details=player.details,
+            status=player.status,
+            fixed_board_number=player.fixed_board_number,
         )
         divisions = list(self.divisions)
         if source_index == target_index:

@@ -416,7 +416,7 @@ def test_create_file_contains_the_initial_schema(tmp_path: Path) -> None:
         "prepared_plan_divisions",
         "pairing_schedule",
     } <= tables
-    assert [row[0] for row in versions] == [1, 2, 3, 4, 5]
+    assert [row[0] for row in versions] == [1, 2, 3, 4, 5, 6]
 
 
 def test_duplicate_creation_is_rejected_without_changing_the_file(tmp_path: Path) -> None:
@@ -581,7 +581,7 @@ def test_open_rejects_a_newer_schema(tmp_path: Path) -> None:
         connection.execute(
             """
             INSERT INTO schema_migrations (version, name, applied_at)
-            VALUES (6, 'future schema', '2026-01-15T09:30:00+00:00')
+            VALUES (7, 'future schema', '2026-01-15T09:30:00+00:00')
             """
         )
         connection.commit()
@@ -591,8 +591,8 @@ def test_open_rejects_a_newer_schema(tmp_path: Path) -> None:
     with pytest.raises(UnsupportedSchemaError) as exc_info:
         SqliteTournamentRepository.open(path)
 
-    assert exc_info.value.found_version == 6
-    assert exc_info.value.supported_version == 5
+    assert exc_info.value.found_version == 7
+    assert exc_info.value.supported_version == 6
 
 
 def test_database_constraints_protect_names_numbers_and_relationships(
@@ -947,7 +947,7 @@ def test_schema_v1_file_migrates_without_loss_and_supports_rounds(
         ).fetchall()
     finally:
         connection.close()
-    assert [row[0] for row in versions] == [1, 2, 3, 4, 5]
+    assert [row[0] for row in versions] == [1, 2, 3, 4, 5, 6]
     assert spreads == (100, -100)
     assert {row[0] for row in statuses} == {"active"}
     assert _round(migrated, 1).pairing_provenance is None
@@ -2233,7 +2233,7 @@ def test_schema_v2_file_migrates_to_v4_without_loss(tmp_path: Path) -> None:
     finally:
         connection.close()
 
-    assert [row[0] for row in versions] == [1, 2, 3, 4, 5]
+    assert [row[0] for row in versions] == [1, 2, 3, 4, 5, 6]
     assert provenance_rows == [(None, None, None, None, None, None)]
 
 

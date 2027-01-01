@@ -1299,7 +1299,7 @@ def test_e5_plan_prepare_simulation_and_cli_path(tmp_path: Path) -> None:
                 "SELECT version FROM schema_migrations ORDER BY version"
             ).fetchall()
         ]
-        assert versions == [1, 2, 3, 4, 5]
+        assert versions == [1, 2, 3, 4, 5, 6]
         raw_options = {
             cast(int, row[0]): cast(str, row[1])
             for row in connection.execute(
@@ -1340,7 +1340,7 @@ def test_e5_plan_prepare_simulation_and_cli_path(tmp_path: Path) -> None:
     )
     assert document["ok"] is True
     assert document["status"] == "completed"
-    assert document["versions"]["tournament_schema"] == 5
+    assert document["versions"]["tournament_schema"] == 6
     assert document["summary"]["plan_digest"] == plan_digest(plan)
     assert document["summary"]["completed_round_count"] == 6
     assert document["summary"]["failure_count"] == 0
@@ -1596,7 +1596,7 @@ def test_e5_architecture_boundaries_and_schema_version_stay_v4(tmp_path: Path) -
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
             ).fetchall()
         }
-    assert versions == [1, 2, 3, 4, 5]
+    assert versions == [1, 2, 3, 4, 5, 6]
     assert tables == {
         "audit_entries",
         "board_outcomes",
@@ -1619,4 +1619,4 @@ def test_e5_architecture_boundaries_and_schema_version_stay_v4(tmp_path: Path) -
     prepared = _run_cli("prepare", str(plan_path), "--database", str(database_path_two))
     assert prepared.returncode == 0, prepared.stderr
     with sqlite3.connect(database_path_two) as connection:
-        assert connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone() == (5,)
+        assert connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone() == (6,)

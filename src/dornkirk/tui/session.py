@@ -33,6 +33,7 @@ from dornkirk.application import (
     ConfirmationRequiredError,
     CorrectByeForfeitSpreadInput,
     CorrectGameResultInput,
+    OperationRequest,
     Proposal,
     ProposalClient,
     ProposalExecutionResult,
@@ -147,6 +148,8 @@ def hud_focus_for_operation(operation: str, arguments: object) -> HudFocus | Non
         "reinstate_player",
         "add_player_with_wespa",
         "verify_player_with_wespa",
+        "assign_player_board",
+        "clear_player_board",
     }
     pairing_operations = {
         "create_round",
@@ -154,6 +157,11 @@ def hud_focus_for_operation(operation: str, arguments: object) -> HudFocus | Non
         "pair_round",
         "add_draft_board",
         "remove_draft_board",
+        "set_draft_board_players",
+        "set_draft_board_number",
+        "set_draft_board_first_player",
+        "add_draft_standalone_outcome",
+        "remove_draft_standalone_outcome",
         "start_round",
         "repair_round",
         "record_game_result",
@@ -523,6 +531,7 @@ class RosterRow:
     player_name: str
     details: str
     status: str
+    fixed_board_number: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -819,6 +828,17 @@ class PendingActionOutcome:
     failures: tuple[PendingFailureReview, ...] = ()
     error_type: str | None = None
     error_category: str | None = None
+    hud_focus: HudFocus | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PendingBulkOutcome:
+    """Structured result of confirming or rejecting every pending review item."""
+
+    action: str
+    ok: bool
+    message: str
+    outcomes: tuple[PendingActionOutcome, ...] = ()
     hud_focus: HudFocus | None = None
 
 
@@ -1359,7 +1379,10 @@ class TournamentSession:
 
     @staticmethod
     def _format_pending_review_choices(reviews: tuple[PendingReviewItem, ...]) -> str:
-        lines = ["Multiple approvals are pending. Reply 'approve N' or 'reject N':"]
+        lines = [
+            "Multiple approvals are pending. Reply 'approve N' or 'reject N', "
+            "or 'approve all' / 'reject all':"
+        ]
         for index, review in enumerate(reviews, start=1):
             identifier = review.proposal_id or review.group_id or review.review_id
             lines.append(f"{index}. {review.kind.value} {identifier}: {review.operation}")
@@ -1406,6 +1429,18 @@ class TournamentSession:
         else:
             return None
         target_tokens = tokens[1:]
+        if len(target_tokens) == 1 and target_tokens[0].casefold() == "all":
+            bulk = self._bulk_pending_reviews(reviews, action=action)
+            assistant_text = bulk.message
+            remaining = self._assistant_pending_reviews()
+            if remaining:
+                assistant_text += "\n" + self._format_pending_review_choices(remaining)
+            return self._local_approval_turn(
+                message,
+                assistant_text,
+                ok=bulk.ok,
+                hud_focus=bulk.hud_focus,
+            )
         review: PendingReviewItem | None = None
         if not target_tokens:
             if len(reviews) == 1:
@@ -1527,10 +1562,12 @@ class TournamentSession:
         except Exception as exc:
             raise SessionError(f"Assistant request failed: {exc}") from exc
         if turn.pending_count:
+            bulk_hint = " or 'approve all' / 'reject all'" if turn.pending_count > 1 else ""
             self.status_note = (
                 f"Assistant turn complete: {len(turn.query_artifacts)} query artifact(s), "
-                f"{turn.pending_count} pending item(s) — reply 'approve' or 'reject' in chat "
-                "(or open Pending Review with v) without another model call."
+                f"{turn.pending_count} pending item(s) — reply 'approve' or 'reject' "
+                f"{bulk_hint} in chat (or open Pending Review with v) without another "
+                "model call."
             )
         elif turn.errors:
             self.status_note = f"Assistant error: {turn.errors[0].name} — {turn.errors[0].message}"
@@ -2227,6 +2264,7 @@ class TournamentSession:
                 player_name=player.details.name,
                 details=_format_details(player),
                 status=player.status.value,
+                fixed_board_number=player.fixed_board_number,
             )
             for player in division.players
         )
@@ -2933,6 +2971,226 @@ class TournamentSession:
             error_category="state_conflict",
         )
 
+    def _confirm_single_review(self, review: PendingReviewItem) -> PendingActionOutcome:
+        if review.kind is PendingReviewKind.PROPOSAL:
+            if review.proposal_id is None:
+                raise SessionError("Pending proposal has no proposal id.")
+            return self.confirm_pending_proposal(review.proposal_id)
+        if review.kind is PendingReviewKind.GROUP:
+            if review.group_id is None:
+                raise SessionError("Pending group has no group id.")
+            return self.confirm_pending_group(review.group_id)
+        raise SessionError("Pending review cannot be confirmed in bulk.")
+
+    def _bulk_confirm_reviews(
+        self,
+        reviews: tuple[PendingReviewItem, ...],
+        *,
+        action: str,
+    ) -> PendingBulkOutcome:
+        """Approve multiple pending items as one sequential package when possible."""
+        client = self._require_client()
+        outcomes: list[PendingActionOutcome] = []
+        active: list[PendingReviewItem] = []
+        current_version = self._require_tournament().state_version
+        for review in reviews:
+            if review.is_stale:
+                identifier = review.proposal_id or review.group_id or review.review_id
+                outcomes.append(
+                    PendingActionOutcome(
+                        review_id=review.review_id,
+                        kind=review.kind,
+                        action="confirm",
+                        status=PendingActionStatus.STALE,
+                        ok=False,
+                        message=f"Pending item {identifier} is stale; no changes applied.",
+                        proposal_id=review.proposal_id,
+                        group_id=review.group_id,
+                        state_version=current_version,
+                        previous_version=current_version,
+                    )
+                )
+            else:
+                active.append(review)
+        if not active:
+            return self._finish_bulk_outcome(action, reviews, outcomes)
+        if len(active) == 1:
+            try:
+                outcomes.append(self._confirm_single_review(active[0]))
+            except SessionError as exc:
+                outcomes.append(self._failed_bulk_outcome(active[0], str(exc)))
+            return self._finish_bulk_outcome(action, reviews, outcomes)
+
+        requests: list[OperationRequest] = []
+        contexts: list[RequestContext] = []
+        for review in active:
+            try:
+                if review.kind is PendingReviewKind.PROPOSAL:
+                    if review.proposal_id is None:
+                        raise SessionError("Pending proposal has no proposal id.")
+                    proposal = client.get_proposal(review.proposal_id)
+                    contexts.append(proposal.context)
+                    requests.append(OperationRequest(proposal.operation, proposal.arguments))
+                elif review.kind is PendingReviewKind.GROUP:
+                    if review.group_id is None:
+                        raise SessionError("Pending group has no group id.")
+                    group = client.get_group(review.group_id)
+                    contexts.append(group.context)
+                    requests.extend(
+                        OperationRequest(item.operation, item.arguments) for item in group.items
+                    )
+                else:
+                    raise SessionError("Pending review cannot be confirmed in bulk.")
+            except (ApplicationError, SessionError) as exc:
+                outcomes.append(self._failed_bulk_outcome(review, str(exc)))
+
+        if requests and contexts and all(context == contexts[0] for context in contexts):
+            try:
+                combined = client.create_group(requests, context=contexts[0])
+                outcome = self.confirm_pending_group(combined.group_id)
+            except (ApplicationError, DomainError, SessionError, ValueError) as exc:
+                for review in active:
+                    outcomes.append(self._failed_bulk_outcome(review, str(exc)))
+            else:
+                for review in active:
+                    if review.proposal_id is not None:
+                        self._dismissed_proposal_ids.add(review.proposal_id)
+                    if review.group_id is not None:
+                        self._dismissed_group_ids.add(review.group_id)
+                outcomes.append(outcome)
+        else:
+            for review in active:
+                try:
+                    outcomes.append(self._confirm_single_review(review))
+                except SessionError as exc:
+                    outcomes.append(self._failed_bulk_outcome(review, str(exc)))
+        return self._finish_bulk_outcome(action, reviews, outcomes)
+
+    def _failed_bulk_outcome(
+        self,
+        review: PendingReviewItem,
+        message: str,
+    ) -> PendingActionOutcome:
+        current_version = None if self._tournament is None else self._tournament.state_version
+        return PendingActionOutcome(
+            review_id=review.review_id,
+            kind=review.kind,
+            action="confirm",
+            status=PendingActionStatus.FAILED,
+            ok=False,
+            message=message,
+            proposal_id=review.proposal_id,
+            group_id=review.group_id,
+            state_version=current_version,
+        )
+
+    def _finish_bulk_outcome(
+        self,
+        action: str,
+        reviews: tuple[PendingReviewItem, ...],
+        outcomes: list[PendingActionOutcome],
+    ) -> PendingBulkOutcome:
+        confirm = action in {"approve", "confirm"}
+        ok = all(outcome.ok for outcome in outcomes)
+        verb = "Approved" if confirm and ok else "Processed" if confirm else "Rejected"
+        lines = [f"{verb} {len(reviews)} pending item(s):"]
+        for index, outcome in enumerate(outcomes, start=1):
+            lines.append(f"{index}. {outcome.message}")
+            for item in outcome.items:
+                lines.append(
+                    f"   [{item.index}] {item.proposal_id} {item.operation}: "
+                    f"{item.status} — {item.message}"
+                )
+        message = "\n".join(lines)
+        self.status_note = message
+        hud_focus: HudFocus | None = None
+        for outcome in outcomes:
+            if outcome.hud_focus is not None:
+                hud_focus = outcome.hud_focus
+        return PendingBulkOutcome(
+            action=action,
+            ok=ok,
+            message=message,
+            outcomes=tuple(outcomes),
+            hud_focus=hud_focus,
+        )
+
+    def _bulk_pending_reviews(
+        self,
+        reviews: tuple[PendingReviewItem, ...],
+        *,
+        action: str,
+    ) -> PendingBulkOutcome:
+        if not reviews:
+            return PendingBulkOutcome(
+                action=action,
+                ok=True,
+                message="No pending approvals to process.",
+            )
+        confirm = action in {"approve", "confirm"}
+        if confirm and len(reviews) > 1:
+            return self._bulk_confirm_reviews(reviews, action=action)
+        outcomes: list[PendingActionOutcome] = []
+        hud_focus: HudFocus | None = None
+        for review in reviews:
+            try:
+                if review.kind is PendingReviewKind.PROPOSAL:
+                    if review.proposal_id is None:
+                        raise SessionError("Pending proposal has no proposal id.")
+                    outcome = (
+                        self.confirm_pending_proposal(review.proposal_id)
+                        if confirm
+                        else self.reject_pending_proposal(review.proposal_id)
+                    )
+                elif review.kind is PendingReviewKind.GROUP:
+                    if review.group_id is None:
+                        raise SessionError("Pending group has no group id.")
+                    outcome = (
+                        self.confirm_pending_group(review.group_id)
+                        if confirm
+                        else self.reject_pending_group(review.group_id)
+                    )
+                else:
+                    raise SessionError("Pending review cannot be processed in bulk.")
+            except SessionError as exc:
+                outcome = PendingActionOutcome(
+                    review_id=review.review_id,
+                    kind=review.kind,
+                    action="confirm" if confirm else "reject",
+                    status=PendingActionStatus.FAILED,
+                    ok=False,
+                    message=str(exc),
+                    proposal_id=review.proposal_id,
+                    group_id=review.group_id,
+                )
+            outcomes.append(outcome)
+            if outcome.hud_focus is not None:
+                hud_focus = outcome.hud_focus
+        ok = all(outcome.ok for outcome in outcomes)
+        verb = "Approved" if confirm else "Rejected"
+        lines = [f"{verb} {len(outcomes)} pending item(s):"]
+        for index, outcome in enumerate(outcomes, start=1):
+            identifier = outcome.group_id or outcome.proposal_id or outcome.review_id
+            lines.append(f"{index}. {outcome.message}")
+            del identifier
+        message = "\n".join(lines)
+        self.status_note = message
+        return PendingBulkOutcome(
+            action=action,
+            ok=ok,
+            message=message,
+            outcomes=tuple(outcomes),
+            hud_focus=hud_focus,
+        )
+
+    def confirm_all_pending(self) -> PendingBulkOutcome:
+        """Confirm every currently pending proposal/group in deterministic order."""
+        return self._bulk_pending_reviews(self.pending_reviews(), action="confirm")
+
+    def reject_all_pending(self) -> PendingBulkOutcome:
+        """Reject every currently pending proposal/group without changing state."""
+        return self._bulk_pending_reviews(self.pending_reviews(), action="reject")
+
     def confirm_pending_proposal(self, proposal_id: str) -> PendingActionOutcome:
         """Explicitly confirm a single pending proposal via ProposalClient handler."""
 
@@ -3241,6 +3499,7 @@ __all__ = [
     "PendingActionItemResult",
     "PendingActionOutcome",
     "PendingActionStatus",
+    "PendingBulkOutcome",
     "PendingFailureReview",
     "PendingGroupItemReview",
     "PendingReviewItem",

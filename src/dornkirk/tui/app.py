@@ -30,6 +30,7 @@ from dornkirk.tui.session import (
     DisconnectedAssistant,
     HudFocus,
     PendingActionOutcome,
+    PendingBulkOutcome,
     PendingFailureReview,
     PendingReviewItem,
     PendingReviewKind,
@@ -95,6 +96,8 @@ Pending proposals/groups (v)
   v        Review pending assistant/human proposals and sequential groups
   c        Confirm selected proposal/group (per-item group results shown)
   x        Reject/dismiss selected proposal/group (no state/audit change)
+  a        Confirm every pending proposal/group as one package
+  z        Reject all pending proposals/groups without changing state
   r        Refresh pending reviews and current snapshot
   Esc      Close pending review and return to structured views
   No model call or provider connection is needed; stale items show clear
@@ -118,7 +121,10 @@ Assistant / BYOK
   Set DORNKIRK_LLM_BASE_URL, DORNKIRK_LLM_MODEL, and DORNKIRK_LLM_API_KEY
   to connect the default CLI to a BYOK OpenAI-compatible/DeepSeek endpoint;
   missing/invalid configuration leaves the assistant disconnected with a
-  clear status. Keys and transcripts never enter the tournament database.
+  clear status. Optional DORNKIRK_LLM_MAX_ITERATIONS,
+  DORNKIRK_LLM_MAX_TOOL_CALLS_PER_ITERATION, and DORNKIRK_LLM_MAX_TOOL_CALLS
+  override the default 16/32/64 turn bounds. Keys and transcripts never
+  enter the tournament database.
 """
 
 
@@ -166,8 +172,14 @@ def _format_conversation_log(turns: Sequence[ConversationTurn]) -> Text:
                 f"[policy {note.confirmation_policy}] — press v to review\n"
             )
         if turn.pending_notifications:
+            bulk_hint = (
+                " (or 'approve all' / 'reject all' for every pending item)"
+                if len(turn.pending_notifications) > 1
+                else ""
+            )
             text.append(
-                "Approval needed: reply 'approve' or 'reject' in chat (or press v to review).\n",
+                f"Approval needed: reply 'approve' or 'reject'{bulk_hint} in chat "
+                "(or press v to review).\n",
                 style="bold yellow",
             )
         for error in turn.errors:
@@ -1535,6 +1547,8 @@ class PendingReviewScreen(ModalScreen[None]):
         Binding("escape", "close_screen", "Close", priority=True),
         Binding("c", "confirm_selected", "Confirm", priority=True),
         Binding("x", "reject_selected", "Reject", priority=True),
+        Binding("a", "confirm_all", "Confirm all", priority=True),
+        Binding("z", "reject_all", "Reject all", priority=True),
         Binding("r", "reload_pending", "Refresh", priority=True),
     ]
 
@@ -1556,6 +1570,8 @@ class PendingReviewScreen(ModalScreen[None]):
             with Horizontal(classes="button-row"):
                 yield Button("Confirm (c)", id="pending-confirm-button", variant="primary")
                 yield Button("Reject (x)", id="pending-reject-button")
+                yield Button("Confirm all (a)", id="pending-confirm-all-button")
+                yield Button("Reject all (z)", id="pending-reject-all-button")
                 yield Button("Refresh (r)", id="pending-refresh-button")
                 yield Button("Close (Esc)", id="pending-close-button")
 
@@ -1568,6 +1584,10 @@ class PendingReviewScreen(ModalScreen[None]):
             self.confirm_selected()
         elif event.button.id == "pending-reject-button":
             self.reject_selected()
+        elif event.button.id == "pending-confirm-all-button":
+            self.confirm_all()
+        elif event.button.id == "pending-reject-all-button":
+            self.reject_all()
         elif event.button.id == "pending-refresh-button":
             self.reload_pending()
         elif event.button.id == "pending-close-button":
@@ -1594,7 +1614,7 @@ class PendingReviewScreen(ModalScreen[None]):
         subtitle = self.query_one("#pending-subtitle", Static)
         subtitle.update(
             f"{len(reviews)} pending item(s) | assistant/provider not required | "
-            "no model call on confirm/reject"
+            "no model call on confirm/reject (a/z for all)"
         )
         table.clear(columns=True)
         if reviews:
@@ -1666,6 +1686,33 @@ class PendingReviewScreen(ModalScreen[None]):
             message=_format_outcome_text(outcome),
         )
 
+    def _after_bulk_outcome(self, outcome: PendingBulkOutcome) -> None:
+        app = _tui_app(self)
+        if outcome.hud_focus is not None:
+            app.apply_hud_focus(outcome.hud_focus)
+        else:
+            app.refresh_shell()
+        self._load_reviews(
+            select_index=self._selected_index,
+            message=outcome.message,
+        )
+
+    def confirm_all(self) -> None:
+        if not self._reviews:
+            self.query_one("#pending-result", Static).update(
+                "No pending proposals or groups to confirm."
+            )
+            return
+        self._after_bulk_outcome(_tui_app(self).session.confirm_all_pending())
+
+    def reject_all(self) -> None:
+        if not self._reviews:
+            self.query_one("#pending-result", Static).update(
+                "No pending proposals or groups to reject."
+            )
+            return
+        self._after_bulk_outcome(_tui_app(self).session.reject_all_pending())
+
     def confirm_selected(self) -> None:
         review = self._selected_review()
         if review is None:
@@ -1722,6 +1769,12 @@ class PendingReviewScreen(ModalScreen[None]):
 
     def action_reject_selected(self) -> None:
         self.reject_selected()
+
+    def action_confirm_all(self) -> None:
+        self.confirm_all()
+
+    def action_reject_all(self) -> None:
+        self.reject_all()
 
     def action_reload_pending(self) -> None:
         self.reload_pending()
@@ -1884,9 +1937,11 @@ class ShellPane(Vertical):
             self._status = failure
             session.status_note = failure
         elif turn is not None:
+            bulk_hint = " or 'approve all' / 'reject all'" if turn.pending_count > 1 else ""
             suffix = (
-                f" {turn.pending_count} pending item(s): reply 'approve' or 'reject' in chat "
-                "(or open Pending Review with v) without another model call."
+                f" {turn.pending_count} pending item(s): reply 'approve' or 'reject'"
+                f"{bulk_hint} in chat (or open Pending Review with v) without another "
+                "model call."
                 if turn.pending_count
                 else ""
             )
@@ -2112,10 +2167,11 @@ class ShellPane(Vertical):
                 row.player_name,
                 row.details,
                 row.status,
+                ("-" if row.fixed_board_number is None else str(row.fixed_board_number)),
             )
             for row in view.rows
         )
-        self._set_table(("No.", "Player", "Details", "Status"), rows, view.message)
+        self._set_table(("No.", "Player", "Details", "Status", "Fixed board"), rows, view.message)
 
     def _render_pairings(self) -> None:
         session = _tui_app(self).session

@@ -36,7 +36,9 @@ EXPECTED_CLASSIFICATION: dict[str, tuple[OperationKind, ConfirmationPolicy]] = {
     "add_player": (OperationKind.MUTATION, ConfirmationPolicy.NONE),
     "add_wespa_player": (OperationKind.MUTATION, ConfirmationPolicy.NONE),
     "apply_wespa_player_record": (OperationKind.MUTATION, ConfirmationPolicy.CONFIRM),
+    "assign_player_board": (OperationKind.MUTATION, ConfirmationPolicy.NONE),
     "audit_history": (OperationKind.QUERY, ConfirmationPolicy.NONE),
+    "clear_player_board": (OperationKind.MUTATION, ConfirmationPolicy.NONE),
     "complete_tournament": (OperationKind.MUTATION, ConfirmationPolicy.CONFIRM),
     "mark_player_new_unrated": (OperationKind.MUTATION, ConfirmationPolicy.CONFIRM),
     "convert_game_to_bye_forfeit": (OperationKind.MUTATION, ConfirmationPolicy.CONFIRM),
@@ -84,6 +86,8 @@ EXPECTED_AUDIT_OPERATIONS: dict[str, str | None] = {
     "add_player": "player.add",
     "add_wespa_player": "player.add_verified",
     "apply_wespa_player_record": "player.wespa_verify",
+    "assign_player_board": "player.assign_board",
+    "clear_player_board": "player.clear_board",
     "audit_history": None,
     "complete_tournament": "tournament.complete",
     "mark_player_new_unrated": "player.wespa_confirm_new",
@@ -155,7 +159,7 @@ def test_registry_covers_exactly_public_service_methods() -> None:
     methods = _public_service_methods()
     registry_names = set(OPERATION_REGISTRY.names())
 
-    assert len(methods) == 45
+    assert len(methods) == 47
     assert registry_names == set(methods)
     assert len(registry_names) == len(OPERATION_REGISTRY) == len(methods)
     for entry in OPERATION_REGISTRY:
@@ -312,7 +316,7 @@ def test_registry_access_does_not_execute_or_mutate_service_state() -> None:
     repository = InMemoryTournamentRepository()
     service = TournamentService(repository)
 
-    assert len(list_operations()) == len(input_dataclasses()) == 45
+    assert len(list_operations()) == len(input_dataclasses()) == 47
     for entry in OPERATION_REGISTRY:
         assert get_operation(entry.name) is entry
 

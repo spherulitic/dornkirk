@@ -131,9 +131,9 @@ def test_app_opens_existing_and_keyboard_navigates_all_views(tmp_path: Path) -> 
             assert _text(app, "#view-title") == "Roster"
             roster_rows = _rows(app)
             assert roster_rows == [
-                ("1", "Alice", "Rating 1800 · USA · WESPA W1", "active"),
-                ("2", "Bob", "Rating 1700 · RSA · WESPA W2", "active"),
-                ("3", "Cara", "Rating 1600 · GBR · WESPA W3", "active"),
+                ("1", "Alice", "Rating 1800 · USA · WESPA W1", "active", "-"),
+                ("2", "Bob", "Rating 1700 · RSA · WESPA W2", "active", "-"),
+                ("3", "Cara", "Rating 1600 · GBR · WESPA W3", "active", "-"),
             ]
             assert [row[1] for row in roster_rows] == [
                 player.details.name for player in open_division.players
@@ -296,7 +296,7 @@ def test_app_opens_existing_and_keyboard_navigates_all_views(tmp_path: Path) -> 
             await _press(pilot, "3")
             assert _text(app, "#view-empty") == ("No rounds yet in division 'Novice'.")
             await _press(pilot, "1")
-            assert _rows(app) == [("1", "Frank", "Rating 1200", "active")]
+            assert _rows(app) == [("1", "Frank", "Rating 1200", "active", "-")]
             await _press(pilot, "]")
             assert "Already at last division." in _text(app, "#status-area")
 
@@ -535,9 +535,9 @@ def test_app_create_flow_validates_refuses_and_creates_real_database(
             assert "Division: Open (1/1)" in context
             assert "No rounds yet (0/3 created)" in context
             assert _rows(app) == [
-                ("1", "Alice", "Rating 1800 · USA · WESPA W1", "active"),
-                ("2", "Bob", "Rating 1700", "active"),
-                ("3", "Cara", "-", "active"),
+                ("1", "Alice", "Rating 1800 · USA · WESPA W1", "active", "-"),
+                ("2", "Bob", "Rating 1700", "active", "-"),
+                ("3", "Cara", "-", "active", "-"),
             ]
             assert _text(app, "#view-title") == "Roster"
             assert "disconnected" in _text(app, "#assistant-pane")

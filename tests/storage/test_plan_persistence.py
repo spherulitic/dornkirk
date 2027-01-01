@@ -711,7 +711,7 @@ def test_schema_v3_file_migrates_to_v4_without_loss(tmp_path: Path) -> None:
         ).fetchall()
     finally:
         connection.close()
-    assert [row[0] for row in versions] == [1, 2, 3, 4, 5]
+    assert [row[0] for row in versions] == [1, 2, 3, 4, 5, 6]
     assert plan_columns == (None, None, None)
     assert schedule_rows == []
 
@@ -725,7 +725,7 @@ def test_v4_schema_rejects_newer_history(tmp_path: Path) -> None:
         connection.execute(
             """
             INSERT INTO schema_migrations (version, name, applied_at)
-            VALUES (6, 'future schema', '2026-06-01T10:00:00+00:00')
+            VALUES (7, 'future schema', '2026-06-01T10:00:00+00:00')
             """
         )
         connection.commit()
@@ -733,7 +733,7 @@ def test_v4_schema_rejects_newer_history(tmp_path: Path) -> None:
         connection.close()
     with pytest.raises(UnsupportedSchemaError) as error:
         SqliteTournamentRepository.open(path)
-    assert (error.value.found_version, error.value.supported_version) == (6, 5)
+    assert (error.value.found_version, error.value.supported_version) == (7, 6)
 
 
 def test_as_of_schedule_metadata_roundtrips_in_schema_v4_wrapper(tmp_path: Path) -> None:
@@ -810,7 +810,7 @@ options = { allowed_repeats = 1 }
             "version": 1,
         }
     }
-    assert [row[0] for row in versions] == [1, 2, 3, 4, 5]
+    assert [row[0] for row in versions] == [1, 2, 3, 4, 5, 6]
 
     copied = tmp_path / "as-of-copied.db"
     shutil.copyfile(path, copied)

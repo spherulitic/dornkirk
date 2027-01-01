@@ -16,8 +16,10 @@ from dornkirk.application import (
     AddPlayerInput,
     AddWespaPlayerInput,
     ApplyWespaPlayerRecordInput,
+    AssignPlayerBoardInput,
     AuditHistoryInput,
     ChangeSource,
+    ClearPlayerBoardInput,
     CompleteTournamentInput,
     ConvertGameToByeForfeitInput,
     CorrectByeForfeitSpreadInput,
@@ -420,6 +422,21 @@ def _scenario_renumber_player(service: TournamentService) -> object:
     )
 
 
+def _scenario_assign_player_board(service: TournamentService) -> object:
+    tournament, _, _ = _populated(service)
+    return AssignPlayerBoardInput(
+        player_id=_player_named(tournament, "Alice").id,
+        board_number=4,
+    )
+
+
+def _scenario_clear_player_board(service: TournamentService) -> object:
+    tournament, _, _ = _populated(service)
+    alice = _player_named(tournament, "Alice")
+    service.assign_player_board(alice.id, 4, context=HUMAN)
+    return ClearPlayerBoardInput(player_id=alice.id)
+
+
 def _scenario_remove_player(service: TournamentService) -> object:
     tournament, _, _ = _populated(service)
     return RemovePlayerInput(player_id=_player_named(tournament, "Cara").id)
@@ -671,6 +688,8 @@ SCENARIOS: dict[str, Callable[[TournamentService], object]] = {
     "add_player": _scenario_add_player,
     "add_wespa_player": _scenario_add_wespa_player,
     "apply_wespa_player_record": _scenario_apply_wespa_player_record,
+    "assign_player_board": _scenario_assign_player_board,
+    "clear_player_board": _scenario_clear_player_board,
     "complete_tournament": _scenario_complete_tournament,
     "convert_game_to_bye_forfeit": _scenario_convert_game_to_bye_forfeit,
     "correct_bye_forfeit_spread": _scenario_correct_bye_forfeit_spread,
@@ -736,7 +755,7 @@ def _history_or_empty(service: TournamentService) -> tuple[object, ...]:
 
 
 def test_scenarios_cover_every_registered_mutation() -> None:
-    assert len(MUTATION_NAMES) == 39
+    assert len(MUTATION_NAMES) == 41
     assert set(SCENARIOS) == set(MUTATION_NAMES)
 
 

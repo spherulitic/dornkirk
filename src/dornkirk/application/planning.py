@@ -39,6 +39,8 @@ from dornkirk.application.registry import (
     AddPlayerInput,
     AddWespaPlayerInput,
     ApplyWespaPlayerRecordInput,
+    AssignPlayerBoardInput,
+    ClearPlayerBoardInput,
     CompleteTournamentInput,
     ConfirmationPolicy,
     ConvertGameToByeForfeitInput,
@@ -270,6 +272,10 @@ def _dispatch_planner(
             return _plan_move_player(base, _typed(arguments, MovePlayerInput))
         case "renumber_player":
             return _plan_renumber_player(base, _typed(arguments, RenumberPlayerInput))
+        case "assign_player_board":
+            return _plan_assign_player_board(base, _typed(arguments, AssignPlayerBoardInput))
+        case "clear_player_board":
+            return _plan_clear_player_board(base, _typed(arguments, ClearPlayerBoardInput))
         case "remove_player":
             return _plan_remove_player(base, _typed(arguments, RemovePlayerInput))
         case "start_tournament":
@@ -715,6 +721,36 @@ def _plan_renumber_player(current: Tournament, arguments: RenumberPlayerInput) -
     return _Transition(updated, details)
 
 
+def _plan_assign_player_board(
+    current: Tournament, arguments: AssignPlayerBoardInput
+) -> _Transition:
+    before_division = find_player_division(current, arguments.player_id)
+    before_player = _find_player(before_division, arguments.player_id)
+    updated = current.assign_player_board(arguments.player_id, arguments.board_number)
+    division = find_player_division(updated, arguments.player_id)
+    details: AuditDetails = (
+        ("player_id", str(arguments.player_id)),
+        ("division_id", str(division.id)),
+        ("before_fixed_board_number", before_player.fixed_board_number),
+        ("fixed_board_number", arguments.board_number),
+    )
+    return _Transition(updated, details)
+
+
+def _plan_clear_player_board(current: Tournament, arguments: ClearPlayerBoardInput) -> _Transition:
+    before_division = find_player_division(current, arguments.player_id)
+    before_player = _find_player(before_division, arguments.player_id)
+    updated = current.clear_player_board(arguments.player_id)
+    division = find_player_division(updated, arguments.player_id)
+    details: AuditDetails = (
+        ("player_id", str(arguments.player_id)),
+        ("division_id", str(division.id)),
+        ("before_fixed_board_number", before_player.fixed_board_number),
+        ("fixed_board_number", None),
+    )
+    return _Transition(updated, details)
+
+
 def _plan_remove_player(current: Tournament, arguments: RemovePlayerInput) -> _Transition:
     updated = current.remove_player(arguments.player_id)
     division = find_player_division(current, arguments.player_id)
@@ -901,6 +937,26 @@ def _plan_pair_round(current: Tournament, arguments: PairRoundInput) -> _Transit
                 ("round_offset", before_round.number - block_start + 1),
             )
         )
+    fixed_by_player = {
+        player.id: player.fixed_board_number
+        for player in division.players
+        if player.fixed_board_number is not None and player.status.value == "active"
+    }
+    fixed_choices: list[str] = []
+    for board in boards:
+        fixed_1 = fixed_by_player.get(board.players[0])
+        fixed_2 = fixed_by_player.get(board.players[1])
+        if fixed_1 is None or fixed_2 is None:
+            continue
+        second_player_id = (
+            board.players[1] if board.first_player_id == board.players[0] else board.players[0]
+        )
+        fixed_choices.append(
+            f"{board.players[0]}:{fixed_1}|{board.players[1]}:{fixed_2}|"
+            f"second:{second_player_id}|chosen:{board.number}"
+        )
+    if fixed_choices:
+        details.append(("fixed_board_choices", tuple(fixed_choices)))
     return _Transition(updated, tuple(details))
 
 

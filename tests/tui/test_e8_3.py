@@ -29,6 +29,7 @@ from dornkirk.assistant import (
     FinishReason,
     Provider,
     ScriptedProvider,
+    SessionBounds,
     ToolCall,
 )
 from dornkirk.domain import Division, Player, Tournament
@@ -1524,5 +1525,172 @@ def test_app_chat_approval_requires_number_when_multiple_pending(tmp_path: Path)
             assert board_two is not None
             assert (board_two.score_1, board_two.score_2) == (420, 380)
             assert len(session.pending_reviews()) == 1
+
+    asyncio.run(scenario())
+
+
+def test_default_gateway_reads_iteration_bound_environment_overrides(tmp_path: Path) -> None:
+    path = tmp_path / "bounds.db"
+    create_conversation_fixture(path)
+    base = {
+        "DORNKIRK_LLM_BASE_URL": "https://api.example.test/v1",
+        "DORNKIRK_LLM_MODEL": "model-x",
+        "DORNKIRK_LLM_API_KEY": "sk-super-secret-123456",
+    }
+    gateway = build_default_assistant_gateway(
+        {
+            **base,
+            "DORNKIRK_LLM_MAX_ITERATIONS": "20",
+            "DORNKIRK_LLM_MAX_TOOL_CALLS_PER_ITERATION": "40",
+            "DORNKIRK_LLM_MAX_TOOL_CALLS": "80",
+        }
+    )
+    session = TournamentSession(assistant=gateway)
+    try:
+        session.open_tournament(path)
+        bound_session = _gateway_session(gateway)
+        assert bound_session is not None
+        assert bound_session.session_bounds == SessionBounds(
+            max_iterations=20,
+            max_tool_calls_per_iteration=40,
+            max_tool_calls=80,
+        )
+    finally:
+        session.close()
+
+    invalid = build_default_assistant_gateway({**base, "DORNKIRK_LLM_MAX_ITERATIONS": "0"})
+    assert invalid.available is False
+    assert "DORNKIRK_LLM_MAX_ITERATIONS" in invalid.status_text
+    assert "sk-super-secret-123456" not in invalid.status_text
+
+
+def _correction_turns(division: Division, *, round_number: int = 1) -> list[AssistantTurn]:
+    return [
+        _tool_turn(
+            _record_call(
+                "correct-board-1",
+                division.id,
+                board=1,
+                score_1=460,
+                score_2=390,
+                round_number=round_number,
+            )
+        ),
+        _final("Approval needed for board 1."),
+        _tool_turn(
+            _record_call(
+                "correct-board-2",
+                division.id,
+                board=2,
+                score_1=420,
+                score_2=400,
+                round_number=round_number,
+            )
+        ),
+        _final("Approval needed for board 2."),
+    ]
+
+
+def test_app_chat_approve_all_and_reject_all_without_provider_call(tmp_path: Path) -> None:
+    path = tmp_path / "bulk-chat.db"
+    create_conversation_fixture(path)
+    _record_initial_outcomes(path)
+    tournament = _read_tournament(path)
+    division = _division(tournament)
+    turns = [*_correction_turns(division), *_correction_turns(division)]
+
+    async def scenario() -> None:
+        provider = _SequenceProvider(turns)
+        session = TournamentSession(assistant=AssistantSessionGateway(provider=provider))
+        app = DornkirkTuiApp(session=session, startup_path=path)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            shell = _shell(app)
+            input_widget = shell.query_one("#assistant-input", Input)
+            await _send_message(pilot, app, shell, "Correct board 1.")
+            await _send_message(pilot, app, shell, "Correct board 2.")
+            assert len(session.pending_reviews()) == 2
+            requests_before = len(provider.requests)
+            version_before = session.tournament.state_version
+
+            await _send_message(pilot, app, shell, "approve all")
+            assert len(provider.requests) == requests_before
+            assert session.pending_reviews() == ()
+            assert session.tournament.state_version == version_before + 2
+            board_one = session.score_board(1)
+            board_two = session.score_board(2)
+            assert board_one is not None and (board_one.score_1, board_one.score_2) == (460, 390)
+            assert board_two is not None and (board_two.score_1, board_two.score_2) == (420, 400)
+            bulk_turn = session.conversation_turns[-1]
+            assert bulk_turn.user_message == "approve all"
+            assert bulk_turn.assistant_text is not None
+            assert "Approved 2 pending item(s)" in bulk_turn.assistant_text
+            assert app.focused is input_widget
+            assert static_text(shell.query_one("#view-title", Static)) == "Pairings"
+
+            # Two new pending corrections, then reject all.
+            await _send_message(pilot, app, shell, "Correct board 1 again.")
+            await _send_message(pilot, app, shell, "Correct board 2 again.")
+            assert len(session.pending_reviews()) == 2
+            requests_before_reject = len(provider.requests)
+            version_before_reject = session.tournament.state_version
+            audit_before_reject = session.service.audit_history()
+            await _send_message(pilot, app, shell, "reject all")
+            assert len(provider.requests) == requests_before_reject
+            assert session.pending_reviews() == ()
+            assert session.tournament.state_version == version_before_reject
+            assert session.service.audit_history() == audit_before_reject
+            rejected_turn = session.conversation_turns[-1]
+            assert rejected_turn.assistant_text is not None
+            assert "Rejected 2 pending item(s)" in rejected_turn.assistant_text
+            assert app.focused is input_widget
+
+    asyncio.run(scenario())
+
+
+def test_app_pending_review_confirm_all_and_reject_all(tmp_path: Path) -> None:
+    path = tmp_path / "bulk-ui.db"
+    create_conversation_fixture(path)
+    _record_initial_outcomes(path)
+    tournament = _read_tournament(path)
+    division = _division(tournament)
+    turns = [*_correction_turns(division), *_correction_turns(division)]
+
+    async def scenario() -> None:
+        provider = _SequenceProvider(turns)
+        session = TournamentSession(assistant=AssistantSessionGateway(provider=provider))
+        app = DornkirkTuiApp(session=session, startup_path=path)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            shell = _shell(app)
+            await _send_message(pilot, app, shell, "Correct board 1.")
+            await _send_message(pilot, app, shell, "Correct board 2.")
+            assert len(session.pending_reviews()) == 2
+            requests_before = len(provider.requests)
+            version_before = session.tournament.state_version
+            await _press(pilot, "escape")
+            await _press(pilot, "v")
+            assert isinstance(app.screen, PendingReviewScreen)
+            await _press(pilot, "a")
+            assert "Approved 2 pending item(s)" in _text(app, "#pending-result")
+            assert session.pending_reviews() == ()
+            assert session.tournament.state_version == version_before + 2
+            assert len(provider.requests) == requests_before
+            await _press(pilot, "escape")
+
+            await _send_message(pilot, app, shell, "Correct board 1 again.")
+            await _send_message(pilot, app, shell, "Correct board 2 again.")
+            assert len(session.pending_reviews()) == 2
+            requests_before_reject = len(provider.requests)
+            version_before_reject = session.tournament.state_version
+            audit_before = session.service.audit_history()
+            await _press(pilot, "escape")
+            await _press(pilot, "v")
+            await _press(pilot, "z")
+            assert "Rejected 2 pending item(s)" in _text(app, "#pending-result")
+            assert session.pending_reviews() == ()
+            assert session.tournament.state_version == version_before_reject
+            assert session.service.audit_history() == audit_before
+            assert len(provider.requests) == requests_before_reject
 
     asyncio.run(scenario())

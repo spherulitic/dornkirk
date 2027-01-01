@@ -45,8 +45,8 @@ FORBIDDEN_FRAGMENTS = (
 def test_catalog_generates_query_and_proposal_tool_per_registry_entry() -> None:
     catalog = default_tool_catalog()
     entries_by_name = {entry.name: entry for entry in OPERATION_REGISTRY}
-    assert len(entries_by_name) == 45
-    assert len(catalog) == 50
+    assert len(entries_by_name) == 47
+    assert len(catalog) == 52
     assert catalog.names() == tuple(sorted(catalog.names()))
     assert catalog == ToolCatalog.from_registry()
     assert catalog == default_tool_catalog()
@@ -99,6 +99,16 @@ def test_catalog_generates_query_and_proposal_tool_per_registry_entry() -> None:
             "pair_round",
             "record_game_result",
             "record_no_show",
+            "set_draft_round",
+            "add_draft_board",
+            "remove_draft_board",
+            "set_draft_board_players",
+            "set_draft_board_number",
+            "set_draft_board_first_player",
+            "add_draft_standalone_outcome",
+            "remove_draft_standalone_outcome",
+            "assign_player_board",
+            "clear_player_board",
         }
     }
     assert catalog.list_tools(ToolKind.REFERENCE)
@@ -110,8 +120,8 @@ def test_catalog_generates_query_and_proposal_tool_per_registry_entry() -> None:
         FOCUS_HUD_TOOL,
     }
     assert len(catalog.list_tools(ToolKind.QUERY)) == 6
-    assert len(catalog.list_tools(ToolKind.PROPOSAL)) == 32
-    assert len(catalog.list_tools(ToolKind.WORKFLOW)) == 7
+    assert len(catalog.list_tools(ToolKind.PROPOSAL)) == 24
+    assert len(catalog.list_tools(ToolKind.WORKFLOW)) == 17
 
 
 def test_tool_descriptions_schemas_and_order_are_deterministic_and_registry_driven() -> None:

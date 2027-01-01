@@ -16,6 +16,10 @@ from dataclasses import dataclass
 
 from dornkirk.application.registry import (
     OPERATION_REGISTRY,
+    AddDraftBoardInput,
+    AddDraftStandaloneOutcomeInput,
+    AssignPlayerBoardInput,
+    ClearPlayerBoardInput,
     CreateRoundInput,
     OperationEntry,
     OperationKind,
@@ -23,6 +27,12 @@ from dornkirk.application.registry import (
     PairRoundInput,
     RecordGameResultInput,
     RecordNoShowInput,
+    RemoveDraftBoardInput,
+    RemoveDraftStandaloneOutcomeInput,
+    SetDraftBoardFirstPlayerInput,
+    SetDraftBoardNumberInput,
+    SetDraftBoardPlayersInput,
+    SetDraftRoundInput,
     StartTournamentInput,
 )
 from dornkirk.application.schemas import input_schema, schema_for_type
@@ -42,6 +52,16 @@ CREATE_ROUND_TOOL = "create_round"
 PAIR_ROUND_TOOL = "pair_round"
 RECORD_GAME_RESULT_TOOL = "record_game_result"
 RECORD_NO_SHOW_TOOL = "record_no_show"
+SET_DRAFT_ROUND_TOOL = "set_draft_round"
+ADD_DRAFT_BOARD_TOOL = "add_draft_board"
+REMOVE_DRAFT_BOARD_TOOL = "remove_draft_board"
+SET_DRAFT_BOARD_PLAYERS_TOOL = "set_draft_board_players"
+SET_DRAFT_BOARD_NUMBER_TOOL = "set_draft_board_number"
+SET_DRAFT_BOARD_FIRST_PLAYER_TOOL = "set_draft_board_first_player"
+ADD_DRAFT_STANDALONE_OUTCOME_TOOL = "add_draft_standalone_outcome"
+REMOVE_DRAFT_STANDALONE_OUTCOME_TOOL = "remove_draft_standalone_outcome"
+ASSIGN_PLAYER_BOARD_TOOL = "assign_player_board"
+CLEAR_PLAYER_BOARD_TOOL = "clear_player_board"
 HIDDEN_PROPOSAL_OPERATIONS = frozenset(
     {
         "add_player",
@@ -51,6 +71,16 @@ HIDDEN_PROPOSAL_OPERATIONS = frozenset(
         "pair_round",
         "record_game_result",
         "record_no_show",
+        "set_draft_round",
+        "add_draft_board",
+        "remove_draft_board",
+        "set_draft_board_players",
+        "set_draft_board_number",
+        "set_draft_board_first_player",
+        "add_draft_standalone_outcome",
+        "remove_draft_standalone_outcome",
+        "assign_player_board",
+        "clear_player_board",
     }
 )
 
@@ -305,6 +335,103 @@ def _workflow_tools() -> tuple[ToolDefinition, ...]:
                 "existing result requires an approval-gated correction operation."
             ),
             input_schema=schema_for_type(RecordNoShowInput),
+            kind=ToolKind.WORKFLOW,
+        ),
+        ToolDefinition(
+            name=SET_DRAFT_ROUND_TOOL,
+            description=(
+                "Replace the complete pairing plan of a draft round immediately without "
+                "approval. Use for manual draft rewrites after resolving division, round, "
+                "and player IDs with engine query/reference tools."
+            ),
+            input_schema=schema_for_type(SetDraftRoundInput),
+            kind=ToolKind.WORKFLOW,
+        ),
+        ToolDefinition(
+            name=ADD_DRAFT_BOARD_TOOL,
+            description=(
+                "Add one board to a draft round immediately without approval. Board numbers "
+                "and players are validated by the engine; invalid edits change nothing."
+            ),
+            input_schema=schema_for_type(AddDraftBoardInput),
+            kind=ToolKind.WORKFLOW,
+        ),
+        ToolDefinition(
+            name=REMOVE_DRAFT_BOARD_TOOL,
+            description=(
+                "Remove one board from a draft round immediately without approval. The "
+                "engine validates the round state and board identity."
+            ),
+            input_schema=schema_for_type(RemoveDraftBoardInput),
+            kind=ToolKind.WORKFLOW,
+        ),
+        ToolDefinition(
+            name=SET_DRAFT_BOARD_PLAYERS_TOOL,
+            description=(
+                "Replace the two players on a draft board immediately without approval. "
+                "The engine validates active players, duplicate entries, and fixed-board "
+                "assignments."
+            ),
+            input_schema=schema_for_type(SetDraftBoardPlayersInput),
+            kind=ToolKind.WORKFLOW,
+        ),
+        ToolDefinition(
+            name=SET_DRAFT_BOARD_NUMBER_TOOL,
+            description=(
+                "Change a draft board's number immediately without approval. Use this for "
+                "routine board-number moves; fixed-board assignments are respected by the "
+                "engine, including a second player's choice between two assigned boards."
+            ),
+            input_schema=schema_for_type(SetDraftBoardNumberInput),
+            kind=ToolKind.WORKFLOW,
+        ),
+        ToolDefinition(
+            name=SET_DRAFT_BOARD_FIRST_PLAYER_TOOL,
+            description=(
+                "Set or clear the optional first player on a draft board immediately without "
+                "approval."
+            ),
+            input_schema=schema_for_type(SetDraftBoardFirstPlayerInput),
+            kind=ToolKind.WORKFLOW,
+        ),
+        ToolDefinition(
+            name=ADD_DRAFT_STANDALONE_OUTCOME_TOOL,
+            description=(
+                "Add a standalone bye or forfeit to a draft round immediately without "
+                "approval. Omitting spread uses the tournament defaults."
+            ),
+            input_schema=schema_for_type(AddDraftStandaloneOutcomeInput),
+            kind=ToolKind.WORKFLOW,
+        ),
+        ToolDefinition(
+            name=REMOVE_DRAFT_STANDALONE_OUTCOME_TOOL,
+            description=(
+                "Remove a player's standalone bye or forfeit from a draft round immediately "
+                "without approval."
+            ),
+            input_schema=schema_for_type(RemoveDraftStandaloneOutcomeInput),
+            kind=ToolKind.WORKFLOW,
+        ),
+        ToolDefinition(
+            name=ASSIGN_PLAYER_BOARD_TOOL,
+            description=(
+                "Assign a player an unchanging board number for the entire tournament "
+                "immediately without approval. Resolve player_id first with resolve_player. "
+                "Fixed board numbers are unique among active players in a division. Future "
+                "pairings and reflowed draft rounds put the player on that board; when two "
+                "assigned players meet, the second player may choose either assigned board."
+            ),
+            input_schema=schema_for_type(AssignPlayerBoardInput),
+            kind=ToolKind.WORKFLOW,
+        ),
+        ToolDefinition(
+            name=CLEAR_PLAYER_BOARD_TOOL,
+            description=(
+                "Clear a player's fixed board assignment immediately without approval. "
+                "Future draft reflow no longer reserves that board; started/completed rounds "
+                "are unchanged."
+            ),
+            input_schema=schema_for_type(ClearPlayerBoardInput),
             kind=ToolKind.WORKFLOW,
         ),
     )

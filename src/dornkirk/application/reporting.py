@@ -196,6 +196,9 @@ def _scorecards(division: Division) -> tuple[ScorecardReport, ...]:
                 wespa_id=details.wespa_id or "",
                 validation=details.wespa_validation.status.value,
                 rounds=tuple(_scorecard_round(round_, player, names) for round_ in division.rounds),
+                fixed_board=(
+                    "" if player.fixed_board_number is None else str(player.fixed_board_number)
+                ),
             )
         )
     return tuple(cards)

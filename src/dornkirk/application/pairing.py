@@ -1082,6 +1082,13 @@ def translate_pairing_result(
     """
 
     player_ids = {str(player.id): player.id for player in division.players}
+    fixed_by_player = {
+        player.id: player.fixed_board_number
+        for player in division.players
+        if player.status is PlayerStatus.ACTIVE and player.fixed_board_number is not None
+    }
+    reserved = set(fixed_by_player.values())
+    used_board_numbers = set(reserved)
 
     def resolve(opaque_id: str, *, role: str, board_number: int | None = None) -> PlayerId:
         player_id = player_ids.get(opaque_id)
@@ -1100,29 +1107,53 @@ def translate_pairing_result(
             )
         return player_id
 
-    boards = tuple(
-        Board(
-            result_board.number,
-            (
-                resolve(
-                    result_board.players[0],
-                    role="board",
-                    board_number=result_board.number,
-                ),
-                resolve(
-                    result_board.players[1],
-                    role="board",
-                    board_number=result_board.number,
-                ),
-            ),
-            first_player_id=resolve(
-                result_board.first_player_id,
-                role="first_player",
-                board_number=result_board.number,
-            ),
+    boards_list: list[Board] = []
+    for result_board in result.boards:
+        player_1 = resolve(
+            result_board.players[0],
+            role="board",
+            board_number=result_board.number,
         )
-        for result_board in result.boards
-    )
+        player_2 = resolve(
+            result_board.players[1],
+            role="board",
+            board_number=result_board.number,
+        )
+        first_player_id = resolve(
+            result_board.first_player_id,
+            role="first_player",
+            board_number=result_board.number,
+        )
+        board_number = result_board.number
+        if fixed_by_player:
+            fixed_1 = fixed_by_player.get(player_1)
+            fixed_2 = fixed_by_player.get(player_2)
+            if fixed_1 is not None and fixed_2 is not None:
+                second_player_id = (
+                    player_2
+                    if first_player_id == player_1
+                    else player_1
+                    if first_player_id == player_2
+                    else player_2
+                )
+                board_number = fixed_by_player.get(second_player_id, fixed_2)
+            elif fixed_1 is not None:
+                board_number = fixed_1
+            elif fixed_2 is not None:
+                board_number = fixed_2
+            else:
+                board_number = 1
+                while board_number in used_board_numbers:
+                    board_number += 1
+            used_board_numbers.add(board_number)
+        boards_list.append(
+            Board(
+                board_number,
+                (player_1, player_2),
+                first_player_id=first_player_id,
+            )
+        )
+    boards = tuple(boards_list)
     standalone_outcomes = tuple(
         StandaloneOutcome(
             resolve(bye_id, role="bye"),

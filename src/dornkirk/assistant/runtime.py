@@ -50,11 +50,21 @@ from dornkirk.application.registration import (
     verify_registered_player,
 )
 from dornkirk.application.registry import (
+    AddDraftBoardInput,
+    AddDraftStandaloneOutcomeInput,
+    AssignPlayerBoardInput,
+    ClearPlayerBoardInput,
     CreateRoundInput,
     GetTournamentInput,
     PairRoundInput,
     RecordGameResultInput,
     RecordNoShowInput,
+    RemoveDraftBoardInput,
+    RemoveDraftStandaloneOutcomeInput,
+    SetDraftBoardFirstPlayerInput,
+    SetDraftBoardNumberInput,
+    SetDraftBoardPlayersInput,
+    SetDraftRoundInput,
     StartTournamentInput,
 )
 from dornkirk.application.schemas import JsonObject, JsonValue
@@ -79,7 +89,11 @@ from dornkirk.assistant.serialization import (
     to_json_value,
 )
 from dornkirk.assistant.tools import (
+    ADD_DRAFT_BOARD_TOOL,
+    ADD_DRAFT_STANDALONE_OUTCOME_TOOL,
     ADD_PLAYER_WITH_WESPA_TOOL,
+    ASSIGN_PLAYER_BOARD_TOOL,
+    CLEAR_PLAYER_BOARD_TOOL,
     CREATE_ROUND_TOOL,
     FOCUS_HUD_TOOL,
     LIST_DIVISION_CANDIDATES_TOOL,
@@ -87,8 +101,14 @@ from dornkirk.assistant.tools import (
     PAIR_ROUND_TOOL,
     RECORD_GAME_RESULT_TOOL,
     RECORD_NO_SHOW_TOOL,
+    REMOVE_DRAFT_BOARD_TOOL,
+    REMOVE_DRAFT_STANDALONE_OUTCOME_TOOL,
     RESOLVE_DIVISION_TOOL,
     RESOLVE_PLAYER_TOOL,
+    SET_DRAFT_BOARD_FIRST_PLAYER_TOOL,
+    SET_DRAFT_BOARD_NUMBER_TOOL,
+    SET_DRAFT_BOARD_PLAYERS_TOOL,
+    SET_DRAFT_ROUND_TOOL,
     START_TOURNAMENT_TOOL,
     VERIFY_PLAYER_WITH_WESPA_TOOL,
     AddPlayerWithWespaInput,
@@ -366,6 +386,41 @@ class ToolRuntime:
             )
             next_number += 1
 
+    @staticmethod
+    def _draft_payload(
+        tournament: Tournament,
+        decoded: object,
+        tool_name: str,
+    ) -> JsonObject:
+        division_id = getattr(decoded, "division_id", None)
+        round_number = getattr(decoded, "round_number", None)
+        board_number = getattr(decoded, "board_number", None)
+        payload: JsonObject = {
+            "tournament_id": str(tournament.id),
+            "state_version": tournament.state_version,
+            "division_id": None if division_id is None else str(division_id),
+            "round_number": round_number,
+        }
+        if board_number is not None:
+            payload["board_number"] = board_number
+        if tool_name in {
+            SET_DRAFT_ROUND_TOOL,
+            SET_DRAFT_BOARD_NUMBER_TOOL,
+        }:
+            try:
+                round_ = next(
+                    round_
+                    for division in tournament.divisions
+                    if division.id == division_id
+                    for round_ in division.rounds
+                    if round_.number == round_number
+                )
+            except StopIteration:
+                pass
+            else:
+                payload["board_count"] = len(round_.boards)
+        return payload
+
     def _execute_workflow(
         self,
         tool: ToolDefinition,
@@ -564,6 +619,224 @@ class ToolRuntime:
                 "round_number": decoded.round_number,
                 "board_number": decoded.board_number,
             }
+            return self._finish_success(tool.name, tournament, payload)
+        if tool.name == SET_DRAFT_ROUND_TOOL:
+            decoded = decode_operation_input(
+                "set_draft_round", arguments if arguments is not None else "{}"
+            )
+            if not isinstance(decoded, SetDraftRoundInput):
+                raise TypeError("workflow decoder returned an unexpected input")
+            if self._service is None:
+                raise InvalidOperationInputError(
+                    tool.name,
+                    "draft edits require a bound tournament service",
+                )
+            tournament = self._service.set_draft_round(
+                decoded.division_id,
+                decoded.round_number,
+                decoded.boards,
+                decoded.standalone_outcomes,
+                context=self._context,
+            )
+            return self._finish_success(
+                tool.name,
+                tournament,
+                self._draft_payload(tournament, decoded, tool.name),
+            )
+        if tool.name == ADD_DRAFT_BOARD_TOOL:
+            decoded = decode_operation_input(
+                "add_draft_board", arguments if arguments is not None else "{}"
+            )
+            if not isinstance(decoded, AddDraftBoardInput):
+                raise TypeError("workflow decoder returned an unexpected input")
+            if self._service is None:
+                raise InvalidOperationInputError(
+                    tool.name, "draft edits require a bound tournament service"
+                )
+            tournament = self._service.add_draft_board(
+                decoded.division_id,
+                decoded.round_number,
+                decoded.board_number,
+                decoded.player_1_id,
+                decoded.player_2_id,
+                first_player_id=decoded.first_player_id,
+                context=self._context,
+            )
+            return self._finish_success(
+                tool.name,
+                tournament,
+                self._draft_payload(tournament, decoded, tool.name),
+            )
+        if tool.name == REMOVE_DRAFT_BOARD_TOOL:
+            decoded = decode_operation_input(
+                "remove_draft_board", arguments if arguments is not None else "{}"
+            )
+            if not isinstance(decoded, RemoveDraftBoardInput):
+                raise TypeError("workflow decoder returned an unexpected input")
+            if self._service is None:
+                raise InvalidOperationInputError(
+                    tool.name, "draft edits require a bound tournament service"
+                )
+            tournament = self._service.remove_draft_board(
+                decoded.division_id,
+                decoded.round_number,
+                decoded.board_number,
+                context=self._context,
+            )
+            return self._finish_success(
+                tool.name,
+                tournament,
+                self._draft_payload(tournament, decoded, tool.name),
+            )
+        if tool.name == SET_DRAFT_BOARD_PLAYERS_TOOL:
+            decoded = decode_operation_input(
+                "set_draft_board_players", arguments if arguments is not None else "{}"
+            )
+            if not isinstance(decoded, SetDraftBoardPlayersInput):
+                raise TypeError("workflow decoder returned an unexpected input")
+            if self._service is None:
+                raise InvalidOperationInputError(
+                    tool.name, "draft edits require a bound tournament service"
+                )
+            tournament = self._service.set_draft_board_players(
+                decoded.division_id,
+                decoded.round_number,
+                decoded.board_number,
+                decoded.player_1_id,
+                decoded.player_2_id,
+                context=self._context,
+            )
+            return self._finish_success(
+                tool.name,
+                tournament,
+                self._draft_payload(tournament, decoded, tool.name),
+            )
+        if tool.name == SET_DRAFT_BOARD_NUMBER_TOOL:
+            decoded = decode_operation_input(
+                "set_draft_board_number", arguments if arguments is not None else "{}"
+            )
+            if not isinstance(decoded, SetDraftBoardNumberInput):
+                raise TypeError("workflow decoder returned an unexpected input")
+            if self._service is None:
+                raise InvalidOperationInputError(
+                    tool.name, "draft edits require a bound tournament service"
+                )
+            tournament = self._service.set_draft_board_number(
+                decoded.division_id,
+                decoded.round_number,
+                decoded.board_number,
+                decoded.new_board_number,
+                context=self._context,
+            )
+            payload = self._draft_payload(tournament, decoded, tool.name)
+            payload["board_number"] = decoded.new_board_number
+            return self._finish_success(tool.name, tournament, payload)
+        if tool.name == SET_DRAFT_BOARD_FIRST_PLAYER_TOOL:
+            decoded = decode_operation_input(
+                "set_draft_board_first_player", arguments if arguments is not None else "{}"
+            )
+            if not isinstance(decoded, SetDraftBoardFirstPlayerInput):
+                raise TypeError("workflow decoder returned an unexpected input")
+            if self._service is None:
+                raise InvalidOperationInputError(
+                    tool.name, "draft edits require a bound tournament service"
+                )
+            tournament = self._service.set_draft_board_first_player(
+                decoded.division_id,
+                decoded.round_number,
+                decoded.board_number,
+                decoded.first_player_id,
+                context=self._context,
+            )
+            return self._finish_success(
+                tool.name,
+                tournament,
+                self._draft_payload(tournament, decoded, tool.name),
+            )
+        if tool.name == ADD_DRAFT_STANDALONE_OUTCOME_TOOL:
+            decoded = decode_operation_input(
+                "add_draft_standalone_outcome", arguments if arguments is not None else "{}"
+            )
+            if not isinstance(decoded, AddDraftStandaloneOutcomeInput):
+                raise TypeError("workflow decoder returned an unexpected input")
+            if self._service is None:
+                raise InvalidOperationInputError(
+                    tool.name, "draft edits require a bound tournament service"
+                )
+            tournament = self._service.add_draft_standalone_outcome(
+                decoded.division_id,
+                decoded.round_number,
+                decoded.player_id,
+                decoded.kind,
+                spread=decoded.spread,
+                context=self._context,
+            )
+            payload = self._draft_payload(tournament, decoded, tool.name)
+            payload["player_id"] = str(decoded.player_id)
+            return self._finish_success(tool.name, tournament, payload)
+        if tool.name == ASSIGN_PLAYER_BOARD_TOOL:
+            decoded = decode_operation_input(
+                "assign_player_board", arguments if arguments is not None else "{}"
+            )
+            if not isinstance(decoded, AssignPlayerBoardInput):
+                raise TypeError("workflow decoder returned an unexpected input")
+            if self._service is None:
+                raise InvalidOperationInputError(
+                    tool.name,
+                    "fixed board assignment requires a bound tournament service",
+                )
+            tournament = self._service.assign_player_board(
+                decoded.player_id,
+                decoded.board_number,
+                context=self._context,
+            )
+            payload = {
+                "tournament_id": str(tournament.id),
+                "state_version": tournament.state_version,
+                "player_id": str(decoded.player_id),
+                "fixed_board_number": decoded.board_number,
+            }
+            return self._finish_success(tool.name, tournament, payload)
+        if tool.name == CLEAR_PLAYER_BOARD_TOOL:
+            decoded = decode_operation_input(
+                "clear_player_board", arguments if arguments is not None else "{}"
+            )
+            if not isinstance(decoded, ClearPlayerBoardInput):
+                raise TypeError("workflow decoder returned an unexpected input")
+            if self._service is None:
+                raise InvalidOperationInputError(
+                    tool.name,
+                    "fixed board assignment requires a bound tournament service",
+                )
+            tournament = self._service.clear_player_board(
+                decoded.player_id,
+                context=self._context,
+            )
+            payload = {
+                "tournament_id": str(tournament.id),
+                "state_version": tournament.state_version,
+                "player_id": str(decoded.player_id),
+                "fixed_board_number": None,
+            }
+            return self._finish_success(tool.name, tournament, payload)
+        if tool.name == REMOVE_DRAFT_STANDALONE_OUTCOME_TOOL:
+            decoded = decode_operation_input(
+                "remove_draft_standalone_outcome", arguments if arguments is not None else "{}"
+            )
+            if not isinstance(decoded, RemoveDraftStandaloneOutcomeInput):
+                raise TypeError("workflow decoder returned an unexpected input")
+            if self._service is None:
+                raise InvalidOperationInputError(
+                    tool.name, "draft edits require a bound tournament service"
+                )
+            tournament = self._service.remove_draft_standalone_outcome(
+                decoded.division_id,
+                decoded.round_number,
+                decoded.player_id,
+                context=self._context,
+            )
+            payload = self._draft_payload(tournament, decoded, tool.name)
+            payload["player_id"] = str(decoded.player_id)
             return self._finish_success(tool.name, tournament, payload)
         raise InvalidOperationInputError(tool.name, f"unknown workflow tool {tool.name!r}")
 

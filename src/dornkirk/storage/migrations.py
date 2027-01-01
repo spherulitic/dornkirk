@@ -540,6 +540,22 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=6,
+        name="fixed player board assignments",
+        statements=(
+            """
+            ALTER TABLE players
+                ADD COLUMN fixed_board_number INTEGER
+                    CHECK (fixed_board_number IS NULL OR fixed_board_number > 0)
+            """,
+            """
+            CREATE UNIQUE INDEX players_active_fixed_board_unique
+                ON players (division_id, fixed_board_number)
+                WHERE fixed_board_number IS NOT NULL AND status = 'active'
+            """,
+        ),
+    ),
 )
 
 
