@@ -5,11 +5,12 @@ plus immediate workflows (WESPA-first add/verify player and non-destructive star
 and the non-mutating focus_hud display hint. General proposal paths never call
 confirmation/execution methods on :class:`ProposalClient`; setup workflows execute
 through the application registration boundary with an injected read-only WESPA
-directory, and start calls the bound service directly. No raw SQL or shell/
-filesystem access is offered. Every execution result keeps the raw structured
-engine result and the unbounded JSON payload for callers/TUI alongside a bounded
-model payload with explicit truncation metadata and a retrievable full-result
-handle.
+directory, start calls the bound service directly, and HTML reports are written
+only through an injected operator-authorized report writer. No raw SQL, shell, or
+arbitrary filesystem access is offered. Every execution result keeps the raw
+structured engine result and the unbounded JSON payload for callers/TUI alongside
+a bounded model payload with explicit truncation metadata and a retrievable
+full-result handle.
 """
 
 from __future__ import annotations
@@ -67,6 +68,7 @@ from dornkirk.application.registry import (
     SetDraftRoundInput,
     StartTournamentInput,
 )
+from dornkirk.application.reporting import HtmlReportWriter
 from dornkirk.application.schemas import JsonObject, JsonValue
 from dornkirk.application.service import TournamentService
 from dornkirk.assistant.bounding import BoundedJson, BoundsConfig, bound_json
@@ -111,6 +113,7 @@ from dornkirk.assistant.tools import (
     SET_DRAFT_ROUND_TOOL,
     START_TOURNAMENT_TOOL,
     VERIFY_PLAYER_WITH_WESPA_TOOL,
+    WRITE_HTML_ARTIFACTS_TOOL,
     AddPlayerWithWespaInput,
     FocusHudToolInput,
     ListDivisionCandidatesInput,
@@ -119,6 +122,7 @@ from dornkirk.assistant.tools import (
     ResolvePlayerToolInput,
     ToolCatalog,
     VerifyPlayerWithWespaInput,
+    WriteHtmlArtifactsInput,
 )
 from dornkirk.domain import DomainError, Player, Tournament, TournamentStatus
 from dornkirk.domain.errors import NotFoundError
@@ -242,6 +246,7 @@ class ToolRuntime:
         service: TournamentService | None = None,
         wespa_directory: PlayerDirectory | None = None,
         clock: Clock | None = None,
+        artifact_writer: HtmlReportWriter | None = None,
         catalog: ToolCatalog | None = None,
         bounds: BoundsConfig | None = None,
     ) -> None:
@@ -253,6 +258,7 @@ class ToolRuntime:
         self._service = service
         self._wespa_directory = wespa_directory
         self._clock = clock
+        self._artifact_writer = artifact_writer
         self._context = context
         self._catalog = ToolCatalog.from_registry() if catalog is None else catalog
         self._bounds = BoundsConfig() if bounds is None else bounds
@@ -819,6 +825,32 @@ class ToolRuntime:
                 "fixed_board_number": None,
             }
             return self._finish_success(tool.name, tournament, payload)
+        if tool.name == WRITE_HTML_ARTIFACTS_TOOL:
+            decode_value(WriteHtmlArtifactsInput, raw, operation=tool.name)
+            if self._service is None:
+                raise InvalidOperationInputError(
+                    tool.name,
+                    "HTML artifact output requires a bound tournament service",
+                )
+            if self._artifact_writer is None:
+                raise InvalidOperationInputError(
+                    tool.name,
+                    "HTML artifact output is not configured; set --artifact-dir or "
+                    "DORNKIRK_ARTIFACT_DIR",
+                )
+            tournament = self._service.get_tournament()
+            paths = self._artifact_writer.write(tournament)
+            artifact_payload: JsonObject = {
+                "status": "ok",
+                "tournament_id": str(tournament.id),
+                "state_version": tournament.state_version,
+                "output_directory": str(paths.output_directory),
+                "index": str(paths.index),
+                "files": [str(path) for path in paths.files],
+                "overwritten": [str(path) for path in paths.overwritten],
+                "count": len(paths.files),
+            }
+            return self._finish_success(tool.name, artifact_payload, artifact_payload)
         if tool.name == REMOVE_DRAFT_STANDALONE_OUTCOME_TOOL:
             decoded = decode_operation_input(
                 "remove_draft_standalone_outcome", arguments if arguments is not None else "{}"

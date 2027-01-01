@@ -58,7 +58,8 @@ Navigation
   ? or h   This help
   o        Close this tournament and open/create another
   b        Open the configured artifact path (HTML file or run directory
-           containing report.html) in the system browser/handler
+           containing index.html, report.html, or batch_report.html) in the
+           system browser/handler
   q        Quit
 
 Conversation (default mode; c focuses the input; Enter sends)
@@ -118,6 +119,10 @@ Create/open notes
 
 Assistant / BYOK
   Launch with --artifacts PATH to enable external artifact opening (b).
+  Launch with --artifact-dir DIR (or set DORNKIRK_ARTIFACT_DIR) to authorize
+  the assistant to write HTML reports into that directory; matching generated
+  files are overwritten and b opens the refreshed index.html. The explicit
+  flag takes precedence over the environment variable.
   Set DORNKIRK_LLM_BASE_URL, DORNKIRK_LLM_MODEL, and DORNKIRK_LLM_API_KEY
   to connect the default CLI to a BYOK OpenAI-compatible/DeepSeek endpoint;
   missing/invalid configuration leaves the assistant disconnected with a
@@ -182,6 +187,11 @@ def _format_conversation_log(turns: Sequence[ConversationTurn]) -> Text:
                 "(or press v to review).\n",
                 style="bold yellow",
             )
+        for generated in turn.generated_artifacts:
+            text.append(
+                f"  [html artifacts] wrote {len(generated.files)} file(s) to "
+                f"{generated.output_directory} (index: {generated.index})\n"
+            )
         for error in turn.errors:
             text.append(f"  [error/{error.category}] {error.name}: {error.message}\n")
         for conflict in turn.conflicts:
@@ -212,6 +222,16 @@ def _format_conversation_structured(turns: Sequence[ConversationTurn]) -> str:
             lines.append(artifact.result_json)
     else:
         lines.append("Grounded engine query artifacts: none")
+    if turn.generated_artifacts:
+        lines.append("")
+        lines.append(f"Generated HTML artifacts ({len(turn.generated_artifacts)}):")
+        for generated in turn.generated_artifacts:
+            lines.append(
+                f"  - output_directory={generated.output_directory} "
+                f"index={generated.index} files={len(generated.files)} "
+                f"overwritten={len(generated.overwritten)}"
+            )
+            lines.extend(f"    {path}" for path in generated.files)
     if turn.clarifications:
         lines.append("")
         lines.append(f"Clarifications / candidates / conflicts ({len(turn.clarifications)}):")
@@ -1945,7 +1965,18 @@ class ShellPane(Vertical):
                 if turn.pending_count
                 else ""
             )
-            if turn.errors and not turn.ok:
+            if turn.generated_artifacts:
+                latest = turn.generated_artifacts[-1]
+                self._status = (
+                    f"Assistant wrote {len(latest.files)} HTML artifact(s) to "
+                    f"{latest.output_directory}; press b to open {latest.index}."
+                )
+                if turn.errors:
+                    first = turn.errors[0]
+                    self._status += (
+                        f" Assistant error [{first.category}] {first.name}: {first.message}"
+                    )
+            elif turn.errors and not turn.ok:
                 first = turn.errors[0]
                 self._status = (
                     f"Assistant error [{first.category}] {first.name}: {first.message}; "
@@ -2587,6 +2618,7 @@ def run_tui(
     path: str | Path | None = None,
     create_new: bool = False,
     artifact_hint: str | Path | None = None,
+    artifact_dir: str | Path | None = None,
     assistant: AssistantStatus | None = None,
 ) -> int:
     """Launch the Textual app and always close the session/repository.
@@ -2606,7 +2638,10 @@ def run_tui(
     else:
         from dornkirk.tui.assistant import build_default_assistant_gateway
 
-        gateway = build_default_assistant_gateway(wespa_directory=wespa_directory)
+        gateway = build_default_assistant_gateway(
+            wespa_directory=wespa_directory,
+            artifact_directory=artifact_dir,
+        )
     session = TournamentSession(
         assistant=gateway,
         wespa_directory=wespa_directory,

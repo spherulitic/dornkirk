@@ -40,6 +40,7 @@ from dornkirk.application.proposals import (
 from dornkirk.application.protocols import Clock
 from dornkirk.application.registration import PlayerDirectory
 from dornkirk.application.registry import CreateRoundInput, PairRoundInput
+from dornkirk.application.reporting import HtmlReportWriter
 from dornkirk.application.schemas import JsonObject, JsonValue
 from dornkirk.application.service import TournamentService
 from dornkirk.assistant.bounding import BoundedJson, BoundsConfig, bound_json
@@ -111,10 +112,11 @@ Grounding and safety rules:
   start_tournament, create_round, pair_round, record_game_result, record_no_show,
   set_draft_round, add_draft_board, remove_draft_board, set_draft_board_players,
   set_draft_board_number, set_draft_board_first_player, add_draft_standalone_outcome,
-  remove_draft_standalone_outcome, assign_player_board, and clear_player_board execute
-  immediately and return completed results. Use them for roster setup, new rounds,
-  pairings, draft board/player/board-number/first-player/bye edits, fixed board
-  assignments, and first-time result entry; do not use propose_* for these operations.
+  remove_draft_standalone_outcome, assign_player_board, clear_player_board, and
+  write_html_artifacts execute immediately and return completed results. Use them for
+  roster setup, new rounds, pairings, draft board/player/board-number/first-player/bye
+  edits, fixed board assignments, first-time result entry, and writing deterministic
+  HTML report artifacts; do not use propose_* for these operations.
   New pairings, draft board edits, fixed board assignments, and first-time results do not
   require approval. Name lookup accepts a unique exact or unique partial-name match
   automatically.
@@ -144,6 +146,13 @@ Grounding and safety rules:
   it executes immediately without approval. Changing an already-entered result must use
   propose_correct_game_result / propose_correct_* (or another correction operation) and
   requires explicit operator approval.
+- When the operator asks to create/output/save/update HTML reports or printable HTML
+  artifacts, call write_html_artifacts. It writes the current snapshot into the
+  operator-configured artifact directory, overwrites matching generated files
+  immediately, and returns the generated index and file list. Take no output path or
+  HTML content argument; if artifact output is not configured or fails, report the
+  structured error and do not invent paths. It changes no tournament state or audit
+  history.
 - When the operator asks to assign a player to a board for the whole tournament, call
   assign_player_board. Future pairings place the player on that assigned board; if two
   assigned players meet, the second player may choose either assigned board by changing
@@ -973,6 +982,7 @@ class AssistantSession:
         monotonic: Callable[[], float] | None = None,
         wespa_directory: PlayerDirectory | None = None,
         clock: Clock | None = None,
+        artifact_writer: HtmlReportWriter | None = None,
     ) -> None:
         if context.source is not ChangeSource.ASSISTANT:
             raise ValueError(
@@ -990,6 +1000,7 @@ class AssistantSession:
             service=service,
             wespa_directory=wespa_directory,
             clock=clock,
+            artifact_writer=artifact_writer,
             catalog=catalog,
             bounds=self._bounds,
         )

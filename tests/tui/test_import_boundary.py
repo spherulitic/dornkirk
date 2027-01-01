@@ -204,6 +204,7 @@ def test_module_entry_help_works_without_starting_textual() -> None:
     assert "python -m dornkirk.tui" in completed.stdout
     assert "--new" in completed.stdout
     assert "--artifacts" in completed.stdout
+    assert "--artifact-dir" in completed.stdout
 
 
 def test_tui_package_has_no_duplicate_global_widget_ids() -> None:

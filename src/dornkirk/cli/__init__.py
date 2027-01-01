@@ -347,8 +347,8 @@ def _wespa_confirm_new_command(args: argparse.Namespace) -> int:
 def _reports_command(args: argparse.Namespace) -> int:
     database = Path(args.database)
     output = Path(args.output)
-    if output.exists() and (not output.is_dir() or any(output.iterdir())):
-        raise CliError(f"refusing to write reports into a non-empty target: {output}")
+    if output.exists() and not output.is_dir():
+        raise CliError(f"report output path is not a directory: {output}")
     try:
         with SqliteTournamentRepository.open(database) as repository:
             service = TournamentService(repository)
@@ -357,10 +357,8 @@ def _reports_command(args: argparse.Namespace) -> int:
     except Exception as exc:
         raise CliError(f"could not generate reports for {database}: {exc}") from exc
     print(f"Wrote reports for {tournament.name!r} to {paths.output_directory}")
-    print(f"  index: {paths.index}")
-    print(f"  pairings: {paths.pairings}")
-    print(f"  standings: {paths.standings}")
-    print(f"  scorecards: {paths.scorecards}")
+    for path in paths.files:
+        print(f"  {path.name}")
     return EXIT_OK
 
 
@@ -447,7 +445,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="generate deterministic printable HTML reports",
         description=(
             "Read a tournament database without modifying it and write printable "
-            "pairings, standings, and scorecards into a fresh output directory."
+            "HTML pairings by division/round, standings by division, and per-player "
+            "scorecards. Existing generated files and index.html are overwritten."
         ),
     )
     reports.add_argument("database", help="existing Dornkirk .db tournament file")
@@ -455,7 +454,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--output",
         required=True,
         help=(
-            "fresh output directory for index.html, pairings.html, standings.html, scorecards.html"
+            "output directory for index.html and per-division/round/player HTML reports; "
+            "matching files are overwritten"
         ),
     )
     reports.set_defaults(handler=_reports_command)

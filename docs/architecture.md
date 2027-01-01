@@ -36,7 +36,7 @@ behavior.
 | `cli` | Implemented | Headless stdlib argparse entry point (`python -m dornkirk.cli`) for real `prepare`, isolated simulation `run`/`simulate`, seed-list/range `batch`, read-only `reports`, WESPA `wespa-search`/`wespa-verify`/`wespa-confirm-new`, and `export-tou` commands with clear output safety and exit codes. |
 | `reporting` | Implemented (E9) | Pure immutable report models and self-contained printable HTML renderers (pairings, standings, scorecards, index). No engine, storage, network, UI, or LLM dependency; application builds snapshots and official standings. `simulation` inspection HTML remains separate. |
 | `wespa` | Implemented (E9) | Read-only public WESPA player-directory adapter (search/exact lookup, injectable network, typed errors, snapshot digest), immutable player records, and deterministic round-indexed `.TOU` export/preflight/write helpers. No write API, credentials, or automatic upload; external formats stay out of the domain. |
-| `assistant` | Implemented (E7.1-E7.4) | Provider-independent non-streaming provider/message/tool types, scripted/fake provider, registry-derived query/proposal tools plus deterministic reference/display tools and 17 immediate workflows (WESPA-first add/verify, non-destructive start, create/pair round, draft board/round edits, fixed-board assign/clear, new result/no-show), schema/type-driven JSON input decoding, bounded deterministic tool results with explicit truncation metadata/full handles, and the bounded memory-only `AssistantSession` turn loop with grounded query artifacts, deterministic clarification/candidate handling, same-board conflict withholding, multi-result E7.1 grouping, and structured turn errors. General proposal tools remain pending-only; the setup add/verify workflows call `application.registration` with an injected read-only directory. E7.4 adds a stdlib-only BYOK OpenAI-compatible/DeepSeek HTTP/JSON adapter with bounded retries/typed errors/credential redaction and a deterministic offline plus opt-in live evaluation harness/metrics. Pure core modules avoid storage/UI and provider SDKs; only the explicit adapter module imports HTTP/env stdlib code. |
+| `assistant` | Implemented (E7.1-E7.4) | Provider-independent non-streaming provider/message/tool types, scripted/fake provider, registry-derived query/proposal tools plus deterministic reference/display tools and 18 immediate workflows (WESPA-first add/verify, non-destructive start, create/pair round, draft board/round edits, fixed-board assign/clear, new result/no-show, operator-authorized split HTML report output), schema/type-driven JSON input decoding, bounded deterministic tool results with explicit truncation metadata/full handles, and the bounded memory-only `AssistantSession` turn loop with grounded query artifacts, deterministic clarification/candidate handling, same-board conflict withholding, multi-result E7.1 grouping, and structured turn errors. General proposal tools remain pending-only; the setup add/verify workflows call `application.registration` with an injected read-only directory. E7.4 adds a stdlib-only BYOK OpenAI-compatible/DeepSeek HTTP/JSON adapter with bounded retries/typed errors/credential redaction and a deterministic offline plus opt-in live evaluation harness/metrics. Pure core modules avoid storage/UI and provider SDKs; only the explicit adapter module imports HTTP/env stdlib code. |
 | `tui` | Implemented shell, conversation, score entry, pending review, artifacts (E8.1-E8.3) | Optional Textual front end (`python -m dornkirk.tui`, `dornkirk[tui]`) with an open/create launcher and keyboard-first shell. A UI-agnostic `TournamentSession` controller owns the public SQLite repository lifecycle, shared human/assistant `ProposalClient`, `TournamentService` queries/operations, fast human-attributed score/correction/no-show flows, conversation gateway/scope/history/artifact-open boundaries, and pending single/group review/confirm/reject; panes render roster, pairings, results, standings, score entry, a full-width conversation pane with blue user messages and hidden-by-default debug overlay for structured engine artifacts/clarifications/pending notifications, faithful pending previews, and external artifact opening through an injectable opener with explicit refresh/help/empty/stale/error/offline states. A provider-independent `tui/assistant.py` gateway adapter binds E7 `AssistantSession` with injectable providers/factories and default CLI BYOK env configuration; no direct SQLite/SQL or provider SDK exists in panes/widgets, Textual stays optional, and artifacts remain separate from TUI/tournament data paths. |
 
 The `pairing` package is self-contained. It uses its own frozen request/result types and
@@ -113,8 +113,8 @@ assistant (E7.1-E7.4)   tui (E8.1-E8.3)     cli (implemented)
   shell, and runtime imports. General proposal paths reach state only through
   `ProposalClient` queries/pending proposal/group creation and never confirm or execute
   general proposals; the explicit immediate workflows call service/registration
-  operations directly with an injected read-only directory for setup and are the documented
-  exception. The session loop depends on the provider protocol (not an SDK/network
+  operations directly with an injected read-only directory for setup and an injected
+  operator-authorized report writer for HTML output, and are the documented exception. The session loop depends on the provider protocol (not an SDK/network
   adapter) and keeps
   conversation history in memory only. The explicit E7.4 `openai_compatible` adapter
   imports only stdlib `urllib`/`json`/env/time modules (no SDK), handles BYOK credentials
@@ -487,7 +487,8 @@ Group identity persists only in audit details JSON (no schema migration); the pu
 `Provider` protocol/message/tool-call/response types (`CompletionRequest`,
 `AssistantTurn`, `ToolCall`, `ToolDefinition`, `ToolResultMessage`, finish/usage
 metadata) and a deterministic offline `ScriptedProvider`/`FakeProvider` accepting scripted
-turns or a callable; there is no provider SDK, network, credentials, filesystem, or engine
+turns or a callable; there is no provider SDK, network, credentials, direct filesystem,
+or engine
 calculation in the package.
 
 `ToolCatalog`/`generate_tools` derive one `query_<operation>` tool per E6 query and one
@@ -497,17 +498,20 @@ calculation in the package.
 `assign_player_board`, and `clear_player_board`), producing 6 query + 24 proposal tools
 from `OPERATION_REGISTRY` and its input schemas. They add five deterministic
 reference/display tools (`resolve_division`, `resolve_player`,
-`list_division_candidates`, `list_player_candidates`, `focus_hud`) and 17 immediate
+`list_division_candidates`, `list_player_candidates`, `focus_hud`) and 18 immediate
 workflows (`add_player_with_wespa`, `verify_player_with_wespa`, `start_tournament`,
 `create_round`, `pair_round`, `record_game_result`, `record_no_show`,
 `set_draft_round`, `add_draft_board`, `remove_draft_board`,
 `set_draft_board_players`, `set_draft_board_number`, `set_draft_board_first_player`,
 `add_draft_standalone_outcome`, `remove_draft_standalone_outcome`,
-`assign_player_board`, `clear_player_board`) (52 tools total). General proposal
-tools never confirm or execute; immediate workflows use shared application boundaries
-(setup registration uses the read-only WESPA directory; start/create/pair/draft-edit/
-fixed-board/new results are non-destructive to prior data). No tool exposes SQLite/
-raw SQL, shell/filesystem commands, provider SDKs, or general confirm/execute. Proposal
+`assign_player_board`, `clear_player_board`, `write_html_artifacts`) (53 tools total).
+General proposal tools never confirm or execute; immediate workflows use shared
+application boundaries (setup registration uses the read-only WESPA directory;
+start/create/pair/draft-edit/fixed-board/new results are non-destructive to prior data;
+`write_html_artifacts` takes no arguments and uses an injected `HtmlReportWriter` confined
+to one operator-authorized directory, overwriting matching split report files and changing
+no tournament state/audit history). No tool exposes SQLite/raw SQL, shell/arbitrary
+filesystem commands, provider SDKs, or general confirm/execute. Proposal
 tools decode typed arguments, create session-scoped pending proposals with ASSISTANT
 attribution, and return identity/status/preview/change details or typed structured errors;
 `ToolRuntime` also offers `create_pending_group` for `AssistantSession` to compose E7.1
@@ -649,13 +653,29 @@ accepts email `.TOU` submissions), hosted/web front end, multi-user/server auth,
 streaming/local-model quality guarantees, retrieval over documents, and autonomous
 confirmation.
 
+### Deterministic split HTML reports and assistant output
+
+`dornkirk.reporting.render` renders one self-contained page per division/round pairing
+sheet (`pairings-<division>-<round>.html`), per division standings
+(`standings-<division>.html`), per player scorecard (`scorecard-<division>-<player>.html`),
+and a rebuilt `index.html` linking every current page. Slugs are lowercase ASCII
+alphanumerics with deterministic numeric fallbacks/collision suffixes. `write_report_bundle`
+stages all files and atomically replaces matching generated names while leaving unrelated
+files untouched. `application.reporting.HtmlReportWriter` resolves and confines writing to
+one operator-authorized directory (used only by the assistant's no-argument
+`write_html_artifacts` workflow); it raises typed `ArtifactOutputError` failures without
+changing tournament state. The CLI `reports` command uses the same shared writer/layout,
+accepts an existing output directory, and overwrites matching files and `index.html` so
+new round/player links are included.
+
 ### Textual TUI shell, conversation, score entry, pending review, and artifacts (E8.1-E8.3)
 
 `dornkirk.tui` is an optional Textual front end (`dornkirk[tui]`, declared only in
 `[project.optional-dependencies].tui` plus the `dev` dependency group; runtime
 dependencies remain empty). The package entry point is `python -m dornkirk.tui [PATH]`
-with `--new`/`--create` for the create-new screen and optional `--artifacts PATH` for an
-external report/run-directory hint. `tui/__init__.py` imports no Textual and loads
+with `--new`/`--create` for the create-new screen, optional `--artifacts PATH` for an
+external report/run-directory hint, and optional `--artifact-dir DIR` (overriding
+`DORNKIRK_ARTIFACT_DIR`) to authorize assistant report writes. `tui/__init__.py` imports no Textual and loads
 `tui/app.py` lazily; if Textual is missing it prints a clear extra-install message and
 exits nonzero.
 
@@ -714,7 +734,8 @@ E8.3 integrates conversation, artifacts, and acceptance around the same controll
 (accepting an injected `Provider`, provider factory, or session factory; default
 `build_default_assistant_gateway()` uses the E7.4 env loader/BYOK OpenAI-compatible
 provider and stays explicitly disconnected with a credential-safe status when config is
-missing/invalid). On tournament open/switch the controller binds a fresh E7
+missing/invalid; explicit `artifact_directory` wins over `DORNKIRK_ARTIFACT_DIR` and builds
+the injected `HtmlReportWriter`). On tournament open/switch the controller binds a fresh E7
 `AssistantSession` using the shared `TournamentService`/`ProposalClient`, assistant
 `ChangeSource.ASSISTANT` context (`assistant`/`Dornkirk Assistant`), and current
 tournament/division/round scope identifiers; selection/refresh/mutations update scope, and
@@ -722,19 +743,21 @@ close/unbind or reset clears memory-only `AssistantSession` history and TUI conv
 turns. The gateway converts E7 turn results into framework-independent view data: prose
 separately from full grounded `QueryArtifact` JSON (`ConversationQueryArtifact`),
 clarifications/candidates/conflicts, pending proposal/group notifications/links (group
-items filtered into one group card), and structured errors; no confirm/execute capability
-exists for general proposals; the injected immediate workflows execute add/verify,
-start, create/pair round, draft edits, fixed-board assignments, and new-result
-operations directly when expected. No transcript/key enters DB/audit/artifacts/repo. `TournamentSession`
+items filtered into one group card), generated HTML artifact output records, and structured
+errors; no confirm/execute capability exists for general proposals; the injected immediate
+workflows execute add/verify, start, create/pair round, draft edits, fixed-board
+assignments, new-result recording, and operator-authorized HTML report writes directly
+when expected. A successful report write updates the TUI artifact hint to the generated
+`index.html`. No transcript/key enters DB/audit/artifacts/repo. `TournamentSession`
 exposes
 `send_conversation_message` (returns structured failure turns on provider/malformed errors
 and raises clear `SessionError` when explicitly disconnected), `reset_conversation`,
 `conversation_turns`, `artifact_hint`/`set_artifact_hint`, and `open_artifact`.
-`open_artifact` resolves an HTML file or directory containing `report.html`/
-`batch_report.html`, reports clear no-hint/missing/directory/opener-failure/headless
-messages, and calls an injectable `artifact_opener(Path) -> bool` boundary (default
-`webbrowser.open` file URI; tests stub it and never start a real browser). Artifacts remain
-separate files and simulation generation has no TUI dependency.
+`open_artifact` resolves an HTML file or directory containing `report.html`,
+`batch_report.html`, or `index.html`, reports clear no-hint/missing/directory/opener-
+failure/headless messages, and calls an injectable `artifact_opener(Path) -> bool`
+boundary (default `webbrowser.open` file URI; tests stub it and never start a real
+browser). Artifacts remain separate files and simulation generation has no TUI dependency.
 
 `tui/app.py` uses one root screen with open/create/shell panes, modal help, a keyboard-
 first `ScoreEntryScreen`, and a `PendingReviewScreen`. Global keyboard bindings: `1`–`4`

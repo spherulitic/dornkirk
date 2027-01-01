@@ -26,6 +26,7 @@ from dornkirk.tui.session import (
     AssistantStatus,
     BoardRow,
     ConversationClarificationView,
+    ConversationGeneratedArtifact,
     ConversationPendingNotification,
     ConversationQueryArtifact,
     ConversationTurn,
@@ -97,6 +98,14 @@ def build_parser() -> argparse.ArgumentParser:
             "to open externally with the system browser (b)"
         ),
     )
+    parser.add_argument(
+        "--artifact-dir",
+        metavar="DIR",
+        help=(
+            "operator-authorized directory the assistant may write HTML reports into "
+            "(overwrites matching generated files); overrides DORNKIRK_ARTIFACT_DIR"
+        ),
+    )
     return parser
 
 
@@ -107,6 +116,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     path: str | None = args.path
     artifacts: str | None = args.artifacts
+    artifact_dir: str | None = args.artifact_dir
     try:
         from dornkirk.tui.app import run_tui
     except ImportError as exc:
@@ -118,10 +128,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return EXIT_ERROR
     if args.new:
-        return run_tui(path=path, create_new=True, artifact_hint=artifacts)
+        return run_tui(
+            path=path,
+            create_new=True,
+            artifact_hint=artifacts,
+            artifact_dir=artifact_dir,
+        )
     if path is not None:
-        return run_tui(path=path, create_new=False, artifact_hint=artifacts)
-    return run_tui(create_new=False, artifact_hint=artifacts)
+        return run_tui(
+            path=path,
+            create_new=False,
+            artifact_hint=artifacts,
+            artifact_dir=artifact_dir,
+        )
+    return run_tui(create_new=False, artifact_hint=artifacts, artifact_dir=artifact_dir)
 
 
 __all__ = [
@@ -139,6 +159,7 @@ __all__ = [
     "AssistantStatus",
     "BoardRow",
     "ConversationClarificationView",
+    "ConversationGeneratedArtifact",
     "ConversationPendingNotification",
     "ConversationQueryArtifact",
     "ConversationTurn",

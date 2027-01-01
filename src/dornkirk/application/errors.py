@@ -77,6 +77,14 @@ class InvalidOperationInputError(ApplicationError):
         super().__init__(f"Invalid input for {location}: {message}")
 
 
+class ArtifactOutputError(ApplicationError):
+    """HTML report artifacts could not be written safely."""
+
+    def __init__(self, message: str) -> None:
+        self.message = message
+        super().__init__(message)
+
+
 class ReferenceKind(StrEnum):
     """Kind of human-facing tournament reference being resolved."""
 

@@ -62,6 +62,7 @@ ADD_DRAFT_STANDALONE_OUTCOME_TOOL = "add_draft_standalone_outcome"
 REMOVE_DRAFT_STANDALONE_OUTCOME_TOOL = "remove_draft_standalone_outcome"
 ASSIGN_PLAYER_BOARD_TOOL = "assign_player_board"
 CLEAR_PLAYER_BOARD_TOOL = "clear_player_board"
+WRITE_HTML_ARTIFACTS_TOOL = "write_html_artifacts"
 HIDDEN_PROPOSAL_OPERATIONS = frozenset(
     {
         "add_player",
@@ -132,6 +133,11 @@ class VerifyPlayerWithWespaInput:
 
     player_id: PlayerId
     wespa_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class WriteHtmlArtifactsInput:
+    """Arguments for writing deterministic HTML report artifacts (none)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -434,6 +440,21 @@ def _workflow_tools() -> tuple[ToolDefinition, ...]:
             input_schema=schema_for_type(ClearPlayerBoardInput),
             kind=ToolKind.WORKFLOW,
         ),
+        ToolDefinition(
+            name=WRITE_HTML_ARTIFACTS_TOOL,
+            description=(
+                "Write the current tournament snapshot as deterministic self-contained HTML "
+                "report artifacts immediately into the operator-authorized artifact directory, "
+                "overwriting matching generated files without approval: index.html, "
+                "pairings-<division>-<round>.html, standings-<division>.html, and "
+                "scorecard-<division>-<player>.html. index.html is rebuilt with links to all "
+                "current pages. No tournament state or audit history changes. This tool takes "
+                "no arguments and fails clearly when artifact output is not configured; never "
+                "invent paths or HTML content."
+            ),
+            input_schema=schema_for_type(WriteHtmlArtifactsInput),
+            kind=ToolKind.WORKFLOW,
+        ),
     )
 
 
@@ -531,6 +552,7 @@ __all__ = [
     "ResolveDivisionToolInput",
     "ResolvePlayerToolInput",
     "ToolCatalog",
+    "WriteHtmlArtifactsInput",
     "default_tool_catalog",
     "generate_tools",
     "proposal_tool_name",

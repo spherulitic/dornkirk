@@ -17,6 +17,7 @@ from dornkirk.application.audit import (
 from dornkirk.application.errors import (
     AmbiguousReferenceError,
     ApplicationError,
+    ArtifactOutputError,
     ConfirmationDeniedError,
     ConfirmationRequiredError,
     DivisionCandidate,
@@ -214,6 +215,7 @@ __all__ = [
     "AmbiguousReferenceError",
     "ApplicationError",
     "ApplyWespaPlayerRecordInput",
+    "ArtifactOutputError",
     "AssignPlayerBoardInput",
     "AuditDetails",
     "AuditEntry",
