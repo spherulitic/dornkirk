@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from pathlib import Path
 
 import pytest
@@ -22,11 +21,7 @@ from dornkirk.application import (
     TournamentService,
 )
 from dornkirk.assistant import (
-    AssistantSession,
-    AssistantTurn,
     FakeProvider,
-    FinishReason,
-    ToolCall,
 )
 from dornkirk.domain import Division, Player, Round, Tournament
 from dornkirk.storage import SqliteTournamentRepository
@@ -113,44 +108,19 @@ def _assistant_pending_proposal(
     score_1: int = 400,
     score_2: int = 350,
 ) -> tuple[FakeProvider, str]:
-    arguments = json.dumps(
-        {
-            "division_id": str(division.id),
-            "round_number": 1,
-            "board_number": board_number,
-            "score_1": score_1,
-            "score_2": score_2,
-        }
-    )
-    provider = FakeProvider(
-        [
-            AssistantTurn(
-                text=None,
-                tool_calls=(
-                    ToolCall(
-                        "call-1",
-                        "propose_record_game_result",
-                        arguments,
-                    ),
-                ),
-                finish_reason=FinishReason.TOOL_CALLS,
-            ),
-            AssistantTurn(
-                text="Prepared a pending result proposal.",
-                finish_reason=FinishReason.STOP,
-            ),
-        ]
-    )
-    assistant = AssistantSession(
-        session.service,
-        session.proposal_client,
-        provider,
+    provider = FakeProvider([])
+    proposal = session.proposal_client.create_proposal(
+        "record_game_result",
+        RecordGameResultInput(
+            division.id,
+            1,
+            board_number,
+            score_1,
+            score_2,
+        ),
         context=ASSISTANT_CONTEXT,
     )
-    turn = assistant.send_message("record the result")
-    assert turn.ok
-    assert len(turn.pending_proposals) == 1
-    return provider, turn.pending_proposals[0].proposal_id
+    return provider, proposal.proposal_id
 
 
 async def _press(pilot: Pilot[None], *keys: str) -> None:
@@ -303,7 +273,18 @@ def test_controller_corrections_no_show_spreads_errors_and_attribution(
     try:
         session.open_tournament(path)
         recorded = session.record_score(1, 450, 350)
-        corrected = session.correct_score(1, 470, 360)
+        snapshot_before_correction = session.tournament
+        with pytest.raises(SessionError, match="explicit confirmation handler"):
+            session.correct_score(1, 470, 360)
+        assert session.tournament == snapshot_before_correction
+        correction_review = session.pending_reviews()[0]
+        assert correction_review.operation == "correct_game_result"
+        assert correction_review.source == "human"
+        assert correction_review.confirmation_policy == "confirm"
+        correction_outcome = session.confirm_pending_proposal(correction_review.proposal_id or "")
+        assert correction_outcome.ok
+        assert correction_outcome.execution is not None
+        corrected = correction_outcome.execution
         assert corrected.operation == "correct_game_result"
         assert corrected.state_version == recorded.state_version + 1
         assert corrected.audit_entry is not None
@@ -352,11 +333,18 @@ def test_controller_corrections_no_show_spreads_errors_and_attribution(
             80,
             -90,
         )
-        spread_fix = session.correct_no_show_spread(
-            3,
-            bye_spread=75,
-            forfeit_spread=-95,
-        )
+        with pytest.raises(SessionError, match="explicit confirmation handler"):
+            session.correct_no_show_spread(
+                3,
+                bye_spread=75,
+                forfeit_spread=-95,
+            )
+        spread_review = session.pending_reviews()[0]
+        assert spread_review.operation == "correct_bye_forfeit_spread"
+        assert spread_review.confirmation_policy == "confirm"
+        spread_outcome = session.confirm_pending_proposal(spread_review.proposal_id or "")
+        assert spread_outcome.ok and spread_outcome.execution is not None
+        spread_fix = spread_outcome.execution
         assert spread_fix.operation == "correct_bye_forfeit_spread"
         assert spread_fix.audit_entry is not None
         assert spread_fix.audit_entry.operation == "result.bye_forfeit.correct_spread"
@@ -798,7 +786,21 @@ def test_app_score_entry_rapid_advance_validation_correction_and_refresh(
             app.screen.query_one("#score-input-1", Input).value = "460"
             app.screen.query_one("#score-input-2", Input).value = "390"
             await _press(pilot, "enter")
-            assert "Corrected board 1" in _text(app, "#score-message")
+            assert "Open pending reviews (v)" in _text(app, "#score-message")
+            assert app.session.tournament.state_version == initial_version + 3
+            board_one = app.session.score_board(1)
+            assert board_one is not None
+            assert (board_one.score_1, board_one.score_2) == (450, 380)
+
+            await _press(pilot, "escape")
+            assert isinstance(app.screen, DornkirkRootScreen)
+            await _press(pilot, "v")
+            assert isinstance(app.screen, PendingReviewScreen)
+            assert "correct_game_result" in _text(app, "#pending-preview")
+            await _press(pilot, "c")
+            assert "Confirmed proposal" in _text(app, "#pending-result")
+            await _press(pilot, "escape")
+            assert isinstance(app.screen, DornkirkRootScreen)
             assert app.session.tournament.state_version == initial_version + 4
             board_one = app.session.score_board(1)
             assert board_one is not None
@@ -807,9 +809,6 @@ def test_app_score_entry_rapid_advance_validation_correction_and_refresh(
             assert history[-1].operation == "result.game.correct"
             assert history[-1].source is ChangeSource.HUMAN
             assert history[-1].actor == TUI_ACTOR
-
-            await _press(pilot, "escape")
-            assert isinstance(app.screen, DornkirkRootScreen)
             assert f"version: {initial_version + 4}" in _text(app, "#context-bar")
 
             # Enter from Pairings opens on the highlighted resolved board.
@@ -882,7 +881,21 @@ def test_app_score_entry_no_show_validation_optional_spreads_and_spread_correcti
             assert app.screen.query_one("#score-input-2", Input).value == "-90"
             app.screen.query_one("#score-input-1", Input).value = "75"
             await _press(pilot, "enter")
-            assert "Corrected board 1 bye/forfeit spreads" in _text(app, "#score-message")
+            assert "Open pending reviews (v)" in _text(app, "#score-message")
+            assert app.session.tournament.state_version == initial_version + 1
+            board_one = app.session.score_board(1)
+            assert board_one is not None
+            assert (board_one.bye_spread, board_one.forfeit_spread) == (80, -90)
+
+            await _press(pilot, "escape")
+            assert isinstance(app.screen, DornkirkRootScreen)
+            await _press(pilot, "v")
+            assert isinstance(app.screen, PendingReviewScreen)
+            assert "correct_bye_forfeit_spread" in _text(app, "#pending-preview")
+            await _press(pilot, "c")
+            assert "Confirmed proposal" in _text(app, "#pending-result")
+            await _press(pilot, "escape")
+            assert isinstance(app.screen, DornkirkRootScreen)
             assert app.session.tournament.state_version == initial_version + 2
             board_one = app.session.score_board(1)
             assert board_one is not None
@@ -891,7 +904,6 @@ def test_app_score_entry_no_show_validation_optional_spreads_and_spread_correcti
             assert history[-2].operation == "result.no_show.record"
             assert history[-1].operation == "result.bye_forfeit.correct_spread"
             assert all(entry.source is ChangeSource.HUMAN for entry in history[-2:])
-            await _press(pilot, "escape")
 
     asyncio.run(scenario())
 

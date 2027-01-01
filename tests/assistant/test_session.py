@@ -8,6 +8,7 @@ from typing import Any, cast
 import pytest
 
 from dornkirk.application import (
+    AutoConfirmHandler,
     ChangeSource,
     ConfirmationPolicy,
     InMemoryTournamentRepository,
@@ -62,6 +63,7 @@ def _started_round(
     service: TournamentService,
     *,
     duplicate_alice: bool = False,
+    record_results: bool = True,
 ) -> tuple[DivisionId, tuple[PlayerId, PlayerId, PlayerId, PlayerId]]:
     if duplicate_alice:
         service.add_division("Intermediate", context=HUMAN)
@@ -89,6 +91,9 @@ def _started_round(
         context=HUMAN,
     )
     service.start_round(division_id, 1, context=HUMAN)
+    if record_results:
+        service.record_game_result(division_id, 1, 1, 450, 380, context=HUMAN)
+        service.record_game_result(division_id, 1, 2, 410, 390, context=HUMAN)
     return division_id, (player_ids[0], player_ids[1], player_ids[2], player_ids[3])
 
 
@@ -154,7 +159,28 @@ def _record_call(
 ) -> ToolCall:
     return _call(
         call_id,
-        "propose_record_game_result",
+        "propose_correct_game_result",
+        {
+            "division_id": str(division_id),
+            "round_number": 1,
+            "board_number": board,
+            "score_1": score_1,
+            "score_2": score_2,
+        },
+    )
+
+
+def _new_result_call(
+    call_id: str,
+    division_id: DivisionId,
+    *,
+    board: int,
+    score_1: int = 400,
+    score_2: int = 350,
+) -> ToolCall:
+    return _call(
+        call_id,
+        "record_game_result",
         {
             "division_id": str(division_id),
             "round_number": 1,
@@ -347,18 +373,15 @@ def test_proposal_turn_creates_pending_only_and_external_confirm_after_provider_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service, _repository, clock, _ = populated_service()
-    division_id, _players = _started_round(service)
+    division_id, _players = _started_round(service, record_results=False)
     client = _client(service)
     snapshot = service.get_tournament()
     history_before = service.audit_history()
     clock_before = clock.calls
     provider = FakeProvider(
         [
-            _tool_turn(_record_call("record", division_id, board=1, score_1=400, score_2=350)),
-            _final(
-                "I prepared a pending proposal to record 400-350 on board 1; "
-                "it has not been executed and requires confirmation."
-            ),
+            _tool_turn(_new_result_call("record", division_id, board=1, score_1=400, score_2=350)),
+            _final("Recorded board 1 as 400-350 immediately."),
         ]
     )
     session = _session(service, client, provider)
@@ -367,67 +390,25 @@ def test_proposal_turn_creates_pending_only_and_external_confirm_after_provider_
         result = session.send_message("Alice beat Bob 400 to 350 on board 1")
 
     assert result.ok
-    assert result.final_text is not None and "pending" in result.final_text.lower()
+    assert result.final_text is not None and "immediately" in result.final_text.lower()
     assert result.tool_call_count == 1
-    assert len(result.pending_proposals) == 1
-    pending = result.pending_proposals[0]
-    assert pending.proposal_id == "proposal-1"
-    assert pending.operation == "record_game_result"
-    assert pending.confirmation_policy == ConfirmationPolicy.NONE.value
-    assert pending.group_id is None
-    assert pending.preview.context.source is ChangeSource.ASSISTANT
-    assert pending.preview.context.actor == ASSISTANT.actor
-    assert pending.preview.arguments is not None
+    assert result.pending_proposals == ()
     assert result.pending_groups == ()
     assert result.errors == ()
-    pending_json = pending.to_json()
-    assert pending_json["status"] == "pending"
-    assert pending_json["proposal_id"] == "proposal-1"
-    pending_preview = cast("dict[str, Any]", pending_json["preview"])
-    assert pending_preview["base_state_version"] == snapshot.state_version
-    assert pending_preview["target_state_version"] == snapshot.state_version + 1
     execution = result.tool_executions[0]
-    assert execution.status == "pending_proposal"
-    assert execution.ok and execution.proposal_id == "proposal-1"
-    assert _json_object(execution.model_content)["result"]["status"] == "pending"
-
-    assert service.get_tournament() == snapshot
-    assert service.audit_history() == history_before
-    assert clock.calls == clock_before
-    assert len(client.list_proposals()) == 1
-    assert client.list_groups() == ()
-
-    # Provider/session unavailability after the turn does not affect external confirmation.
-    unavailable_provider = FakeProvider([])
-    unavailable_session = _session(service, client, unavailable_provider)
-    failed = unavailable_session.send_message("status?")
-    assert not failed.ok
-    assert failed.errors[0].category == AssistantErrorCategory.PROVIDER_EXHAUSTED.value
-    assert failed.pending_proposals == ()
-    assert len(unavailable_provider.requests) == 1
-    assert len(provider.requests) == 2
-
-    confirmed = client.execute("proposal-1")
-    assert confirmed.already_executed is False
-    assert confirmed.state_version == snapshot.state_version + 1
-    assert confirmed.audit_entry is not None
-    assert confirmed.audit_entry.source is ChangeSource.ASSISTANT
-    assert confirmed.audit_entry.actor == ASSISTANT.actor
-    assert confirmed.audit_entry.operation == "result.game.record"
-    assert confirmed.audit_entry.details_dict()["proposal_id"] == "proposal-1"
+    assert execution.status == "executed"
+    assert execution.ok
+    assert execution.kind is ToolKind.WORKFLOW
+    assert service.get_tournament().state_version == snapshot.state_version + 1
+    assert len(service.audit_history()) == len(history_before) + 1
+    assert service.audit_history()[-1].operation == "result.game.record"
+    assert service.audit_history()[-1].source is ChangeSource.ASSISTANT
+    assert service.audit_history()[-1].actor == ASSISTANT.actor
     assert service.get_tournament().divisions[0].rounds[0].boards[0].outcome is not None
-    assert len(unavailable_provider.requests) == 1
+    assert clock.calls == clock_before + 1
+    assert client.list_proposals() == ()
+    assert client.list_groups() == ()
     assert len(provider.requests) == 2
-
-    version_after = service.get_tournament().state_version
-    history_after = service.audit_history()
-    clock_after = clock.calls
-    repeated = client.execute("proposal-1")
-    assert repeated.already_executed is True
-    assert repeated.state_version == version_after
-    assert service.get_tournament().state_version == version_after
-    assert service.audit_history() == history_after
-    assert clock.calls == clock_after
 
 
 def test_multi_result_turn_composes_group_with_valid_bad_and_ambiguous_entries() -> None:
@@ -465,13 +446,13 @@ def test_multi_result_turn_composes_group_with_valid_bad_and_ambiguous_entries()
     assert len(result.pending_groups) == 1
     group_info = result.pending_groups[0]
     assert group_info.group_id == "group-1"
-    assert group_info.confirmation_policy == ConfirmationPolicy.NONE.value
+    assert group_info.confirmation_policy == ConfirmationPolicy.CONFIRM.value
     assert len(group_info.items) == 2
     assert [item.proposal_id for item in group_info.items] == ["proposal-1", "proposal-2"]
     assert [item.group_item_index for item in group_info.items] == [0, 1]
     assert [item.preview.operation for item in group_info.items] == [
-        "record_game_result",
-        "record_game_result",
+        "correct_game_result",
+        "correct_game_result",
     ]
     assert [
         cast("dict[str, Any]", item.to_json()["preview"])["arguments"]["board_number"]
@@ -481,7 +462,7 @@ def test_multi_result_turn_composes_group_with_valid_bad_and_ambiguous_entries()
     assert len(result.pending_proposals) == 2
     assert len(group_info.failures) == 1
     failure = group_info.failures[0]
-    assert failure.operation == "record_game_result"
+    assert failure.operation == "correct_game_result"
     assert failure.error_name == "BoardNotFoundError"
     assert isinstance(failure.error, BoardNotFoundError)
     assert group_info.tool_call_ids == ("board-1", "board-2", "missing-board")
@@ -503,7 +484,7 @@ def test_multi_result_turn_composes_group_with_valid_bad_and_ambiguous_entries()
     assert by_id["missing-board"].error is not None
     assert by_id["missing-board"].error.category == "not_found"
     assert by_id["missing-board"].error.name == "BoardNotFoundError"
-    assert by_id["missing-board"].error.operation == "record_game_result"
+    assert by_id["missing-board"].error.operation == "correct_game_result"
     assert not by_id["bad-json"].ok
     assert by_id["bad-json"].error is not None
     assert by_id["bad-json"].error.category == "invalid_input"
@@ -520,7 +501,7 @@ def test_multi_result_turn_composes_group_with_valid_bad_and_ambiguous_entries()
     assert client.list_proposals() == ()
     assert len(client.list_groups()) == 1
 
-    confirmed = client.execute_group("group-1")
+    confirmed = client.execute_group("group-1", handler=AutoConfirmHandler())
     assert confirmed.group_id == "group-1"
     assert confirmed.state_version == snapshot.state_version + 2
     assert [item.status for item in confirmed.items] == [
@@ -540,8 +521,8 @@ def test_multi_result_turn_composes_group_with_valid_bad_and_ambiguous_entries()
         snapshot.state_version + 2,
     ]
     assert [entry.operation for entry in history[-2:]] == [
-        "result.game.record",
-        "result.game.record",
+        "result.game.correct",
+        "result.game.correct",
     ]
     assert [entry.source for entry in history[-2:]] == [
         ChangeSource.ASSISTANT,
@@ -603,7 +584,7 @@ def test_same_board_contradiction_withholds_all_claims_but_keeps_unrelated_board
     assert conflict.round_number == 1
     assert conflict.board_number == 1
     assert conflict.tool_call_ids == ("alice-wins", "bob-wins")
-    assert conflict.operations == ("record_game_result", "record_game_result")
+    assert conflict.operations == ("correct_game_result", "correct_game_result")
     assert len(conflict.claims) == 2
     claim_arguments = [cast("dict[str, Any]", claim["arguments"]) for claim in conflict.claims]
     assert [arguments["score_1"] for arguments in claim_arguments] == [400, 350]
@@ -615,7 +596,7 @@ def test_same_board_contradiction_withholds_all_claims_but_keeps_unrelated_board
 
     assert len(result.pending_proposals) == 1
     pending = result.pending_proposals[0]
-    assert pending.operation == "record_game_result"
+    assert pending.operation == "correct_game_result"
     assert pending.group_id == "group-1"
     assert pending.preview.arguments is not None
     pending_json = pending.to_json()
@@ -642,10 +623,10 @@ def test_same_board_contradiction_withholds_all_claims_but_keeps_unrelated_board
     assert clock.calls == clock_before
     assert len(client.list_groups()) == 1
 
-    confirmed = client.execute_group("group-1")
+    confirmed = client.execute_group("group-1", handler=AutoConfirmHandler())
     assert confirmed.state_version == snapshot.state_version + 1
     final_round = service.get_tournament().divisions[0].rounds[0]
-    assert final_round.boards[0].outcome is None
+    assert final_round.boards[0].outcome is not None
     assert final_round.boards[1].outcome is not None
 
 
@@ -1202,12 +1183,12 @@ def test_domain_precondition_and_pairing_errors_surface_without_pending_work() -
     history_before = service.audit_history()
     provider = FakeProvider(
         [
-            _tool_turn(_record_call("domain", division_id, board=1)),
+            _tool_turn(_new_result_call("domain", division_id, board=1)),
             _final("The round is still draft, so recording failed."),
             _tool_turn(
                 _call(
                     "pairing",
-                    "propose_pair_round",
+                    "pair_round",
                     {
                         "division_id": str(division_id),
                         "round_number": 1,
@@ -1226,7 +1207,7 @@ def test_domain_precondition_and_pairing_errors_surface_without_pending_work() -
     assert len(first.errors) == 1
     domain_error = first.errors[0]
     assert domain_error.category == "domain_rule"
-    assert domain_error.operation == "record_game_result"
+    assert domain_error.tool_name == "record_game_result"
     assert domain_error.tool_call_id == "domain"
     assert first.pending_proposals == ()
     assert first.pending_groups == ()
@@ -1239,7 +1220,7 @@ def test_domain_precondition_and_pairing_errors_surface_without_pending_work() -
     pairing_error = second.errors[0]
     assert pairing_error.category == "pairing"
     assert pairing_error.name == "PairingError"
-    assert pairing_error.operation == "pair_round"
+    assert pairing_error.tool_name == "pair_round"
     assert pairing_error.is_pairing_error
     assert len(pairing_error.diagnostics) >= 1
     assert pairing_error.diagnostics[0]["code"] == "unsupported_strategy"
@@ -1275,7 +1256,7 @@ def test_stale_proposal_and_group_confirmations_are_rejected_without_writes() ->
     proposal_id = result.pending_proposals[0].proposal_id
 
     # External mutation advances state; confirming the old pending proposal is stale.
-    service.record_game_result(
+    service.correct_game_result(
         division_id,
         1,
         1,
@@ -1289,7 +1270,7 @@ def test_stale_proposal_and_group_confirmations_are_rejected_without_writes() ->
     with pytest.raises(StaleProposalError) as stale:
         client.execute(proposal_id)
     assert stale.value.proposal_id == proposal_id
-    assert stale.value.operation == "record_game_result"
+    assert stale.value.operation == "correct_game_result"
     assert service.get_tournament() == state_after_external
     assert service.audit_history() == history_after_external
     assert clock.calls == clock_after_external
@@ -1312,7 +1293,7 @@ def test_stale_proposal_and_group_confirmations_are_rejected_without_writes() ->
     )
     assert group_result.ok
     group_id = group_result.pending_groups[0].group_id
-    group_service.record_game_result(
+    group_service.correct_game_result(
         group_division_id,
         1,
         1,
@@ -1323,7 +1304,7 @@ def test_stale_proposal_and_group_confirmations_are_rejected_without_writes() ->
     group_snapshot = group_service.get_tournament()
     group_history = group_service.audit_history()
     group_clock_before = group_clock.calls
-    confirmed = group_client.execute_group(group_id)
+    confirmed = group_client.execute_group(group_id, handler=AutoConfirmHandler())
     assert confirmed.state_version == group_snapshot.state_version
     assert [item.status for item in confirmed.items] == [
         ProposalGroupItemExecutionStatus.STALE,
@@ -1409,7 +1390,7 @@ def test_session_pending_proposal_accepts_swiss_options_and_as_of_round() -> Non
             _tool_turn(
                 _call(
                     "pair-swiss",
-                    "propose_pair_round",
+                    "pair_round",
                     {
                         "division_id": str(division_id),
                         "round_number": 2,
@@ -1420,7 +1401,7 @@ def test_session_pending_proposal_accepts_swiss_options_and_as_of_round() -> Non
                     },
                 )
             ),
-            _final("Swiss pairing proposal is pending external confirmation."),
+            _final("Round 2 paired with Swiss immediately."),
         ]
     )
     session = _session(service, client, provider)
@@ -1429,19 +1410,10 @@ def test_session_pending_proposal_accepts_swiss_options_and_as_of_round() -> Non
 
     assert result.ok
     assert result.errors == ()
-    assert result.confirmed is False and result.executed is False
-    assert len(result.pending_proposals) == 1
-    pending = result.pending_proposals[0]
-    assert pending.operation == "pair_round"
-    preview = cast("dict[str, Any]", pending.to_json()["preview"])
-    arguments = cast("dict[str, Any]", preview["arguments"])
-    assert arguments["as_of_round"] == 1
-    assert arguments["seed"] == 9
-    assert arguments["options"] == {"allowed_repeats": 1}
-    assert service.get_tournament() == snapshot
-
-    executed = client.execute(pending.proposal_id)
-    assert executed.state_version == snapshot.state_version + 1
+    assert result.pending_proposals == ()
+    assert result.pending_groups == ()
+    assert service.get_tournament().state_version == snapshot.state_version + 1
+    assert client.list_proposals() == ()
     updated = service.get_tournament()
     round_two = updated.divisions[0].rounds[1]
     assert round_two.pairing_provenance is not None

@@ -85,35 +85,37 @@ later: `uv run --extra tui python -m dornkirk.tui ~/tournaments/club-night.db`.)
 
 ### 4. Start and run rounds with the assistant
 
-The assistant proposes most changes. **Nothing changes until you review and confirm the
-proposal.** In the steps below, `v` opens Pending Review, `c` confirms, `x` rejects, and
-`Esc` closes. The exception is setup player registration: asking the assistant to add or
-verify a player uses the WESPA directory and takes effect immediately, without a pending
-proposal. A requested “new/unrated” confirmation still appears in Pending Review so you
-approve it explicitly.
+Starting the tournament, creating/pairing rounds, adding/verifying setup players, and
+recording **new** results on unresolved boards take effect immediately. **Changing an
+already-entered result**, starting a round, and other deliberate operations require
+explicit approval: the assistant asks in chat, and you can reply `approve` or `reject`
+there (or use Pending Review with `v`, `c` confirms, `x` rejects, `Esc` closes). A
+requested “new/unrated” confirmation also requires explicit approval.
 
 Every player must be **WESPA-verified** or explicitly **confirmed new/unrated** before the
 tournament can start. If someone is unverified after creation, ask the assistant to
 verify them (or confirm them as new/unrated), or use the CLI commands described below.
 
-1. **Start the tournament.** Press `c`, type:
+1. **Start the tournament.** Type:
    ```
    Start the tournament.
    ```
-   Press `Enter`. Press `v`, check the preview, press `c` to confirm, then `Esc`.
+   Press `Enter`. The tournament starts immediately without an approval prompt.
 
-2. **Create and pair round 1.** Press `c`, type:
+2. **Create and pair round 1.** Type:
    ```
    Create round 1 and pair it with Swiss, allowed repeats 0, seed 2026.
    ```
-   Press `Enter`, then `v`, `c`, `Esc`. The seed is any whole number; using the same
-   seed with the same standings reproduces the same draw.
+   Press `Enter`. Missing draft rounds are created automatically and pairing happens
+   immediately. The seed is any whole number; using the same seed with the same
+   standings reproduces the same draw.
 
-3. **Start round 1.** Press `c`, type:
+3. **Start round 1.** Type:
    ```
    Start round 1.
    ```
-   Press `Enter`, then `v`, `c`, `Esc`.
+   Press `Enter`. This requires approval; reply `approve` in chat, or press `v`, `c`,
+   `Esc`.
 
 4. **Enter the scores.** Press `e` (or `s`). Type player 1’s score, press `Tab`, type
    player 2’s score, and press `Enter` to save and advance to the next board. Draws
@@ -129,7 +131,8 @@ verify them (or confirm them as new/unrated), or use the CLI commands described 
    ```
    Create round 2 and pair it with Swiss, allowed repeats 0, seed 2027.
    ```
-   Then:
+   New results entered through score entry save immediately; correcting an
+   already-recorded result asks for approval. Then:
    ```
    Start round 2.
    ```
@@ -213,9 +216,10 @@ the next unresolved board (or the highlighted board):
 - `Esc` closes back to the structured view.
 
 Resolved game boards open prefilled in correction mode. Recorded bye/forfeit boards let
-you correct the spreads. Routine results, corrections, and no-shows commit immediately
-with human attribution; clear inline errors preserve your inputs and never partially
-write the tournament.
+you correct the spreads. New results and no-shows commit immediately with human
+attribution; corrections to already-recorded results require confirmation and leave a
+pending proposal (surrender the score screen and press `v` to confirm or reject). Clear
+inline errors preserve your inputs and never partially write the tournament.
 
 ### Pending proposals and assistant work
 
@@ -230,8 +234,10 @@ or other shared proposal clients).
 - `r` refreshes; `Esc` closes.
 
 Confirmation works even if the assistant/provider is disconnected because it makes no
-model call. Stale proposals apply nothing. Rejecting only removes the item from the TUI's
-pending view.
+model call. When pending approval exists, the assistant explicitly asks in chat; you can
+reply `approve` or `reject` there (or `approve N`/`reject N` when several items are
+pending) without another model call. Stale proposals apply nothing. Rejecting only
+removes the item from the TUI's pending view.
 
 ### Assistant conversation pane
 
@@ -255,13 +261,15 @@ dock.
   or records results), the HUD updates to show the affected view/division/round. Asking
   “show me pairings for round 5” or “show standings” switches the HUD without changing
   tournament data. Chat focus is preserved.
-- Starting the tournament executes immediately with assistant attribution. Asking to pair
-  rounds automatically creates the missing draft rounds in the same pending group;
-  pairing only the rounds requested (for example 7 of 8 round-robin rounds) leaves the
-  remaining planned rounds unpaired.
-- Pending proposal/group notifications appear with a link to `v`; confirm or reject them
-  there. The assistant can never confirm/execute its own general proposals; start and
-  WESPA setup workflows are the immediate exceptions.
+- Starting the tournament, creating/pairing rounds, and recording new results execute
+  immediately with assistant attribution. Asking to pair rounds automatically creates
+  missing draft rounds; pairing only the requested rounds (for example 7 of 8 round-robin
+  rounds) leaves remaining planned rounds unpaired.
+- Corrections to already-entered results and other deliberate operations require
+  approval. The assistant explicitly asks in chat; reply `approve`/`reject` (or
+  `approve N`/`reject N` when several are pending) or use Pending Review `v`. Chat
+  approval uses no extra model call and works like Pending Review; the model still
+  cannot confirm/execute anything itself.
 - During setup, asking the assistant to add a player or verify an existing player checks
   WESPA and executes immediately, without Pending Review. A unique exact or unique
   partial name match imports canonical verified data; if 2–5 match, the assistant lists

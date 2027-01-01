@@ -1608,7 +1608,7 @@ def _build_entries() -> tuple[OperationEntry, ...]:
                 E_BOARD_NOT_FOUND,
                 E_INVALID_VALUE,
             ),
-            policy=ConfirmationPolicy.NONE,
+            policy=ConfirmationPolicy.CONFIRM,
             audit_operation="result.game.correct",
         ),
         _mutation(
@@ -1633,7 +1633,7 @@ def _build_entries() -> tuple[OperationEntry, ...]:
                 E_BOARD_NOT_FOUND,
                 E_INVALID_VALUE,
             ),
-            policy=ConfirmationPolicy.NONE,
+            policy=ConfirmationPolicy.CONFIRM,
             audit_operation="result.bye_forfeit.correct_spread",
         ),
         _mutation(
@@ -1655,7 +1655,7 @@ def _build_entries() -> tuple[OperationEntry, ...]:
                 E_ROUND_STATE,
                 E_INVALID_VALUE,
             ),
-            policy=ConfirmationPolicy.NONE,
+            policy=ConfirmationPolicy.CONFIRM,
             audit_operation="result.standalone.correct_spread",
         ),
         # Repair, make-up, and conversion
@@ -1706,7 +1706,7 @@ def _build_entries() -> tuple[OperationEntry, ...]:
                 E_BOARD_NOT_FOUND,
                 E_INVALID_VALUE,
             ),
-            policy=ConfirmationPolicy.NONE,
+            policy=ConfirmationPolicy.CONFIRM,
             audit_operation="result.make_up.record",
         ),
         _mutation(

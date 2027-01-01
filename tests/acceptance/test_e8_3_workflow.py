@@ -244,19 +244,22 @@ def _turns(division_id: DivisionId) -> list[AssistantTurn]:
             )
         ),
         _final("Official standings are shown in the structured engine artifact."),
-        # Single proposal to reject.
+        # Immediate new result entry (no approval) for board 1.
         _tool_turn(
-            _record(
-                "single-reject",
+            _call(
+                "single-record",
                 "record_game_result",
-                division_id,
-                board_number=1,
-                score_1=450,
-                score_2=380,
+                {
+                    "division_id": str(division_id),
+                    "round_number": 1,
+                    "board_number": 1,
+                    "score_1": 450,
+                    "score_2": 380,
+                },
             )
         ),
-        _final("Prepared board 1 result; confirm or reject in Pending Review."),
-        # Stale proposal (superseded by direct correction before confirm).
+        _final("Recorded board 1 as 450-380 immediately."),
+        # Approval-gated correction proposal (later made stale).
         _tool_turn(
             _record(
                 "stale-proposal",
@@ -267,12 +270,12 @@ def _turns(division_id: DivisionId) -> list[AssistantTurn]:
                 score_2=350,
             )
         ),
-        _final("Prepared correction for board 1."),
-        # Independent valid group on boards 2 and 3 prepared at current state.
+        _final("Prepared correction for board 1; approval required."),
+        # Independent valid correction group on boards 2 and 3 prepared at current state.
         _tool_turn(
             _record(
                 "group-b2",
-                "record_game_result",
+                "correct_game_result",
                 division_id,
                 board_number=2,
                 score_1=410,
@@ -280,24 +283,24 @@ def _turns(division_id: DivisionId) -> list[AssistantTurn]:
             ),
             _record(
                 "group-b3",
-                "record_game_result",
+                "correct_game_result",
                 division_id,
                 board_number=3,
                 score_1=420,
                 score_2=300,
             ),
         ),
-        _final("Prepared a sequential group for boards 2 and 3."),
-        # Generate/pair/start next round as one group.
+        _final("Prepared a sequential approval group for boards 2 and 3."),
+        # Generate/pair next round immediately; starting the round remains approval-gated.
         _tool_turn(
             _call(
                 "next-create",
-                "propose_create_round",
+                "create_round",
                 {"division_id": str(division_id), "round_number": 2},
             ),
             _call(
                 "next-pair",
-                "propose_pair_round",
+                "pair_round",
                 {
                     "division_id": str(division_id),
                     "round_number": 2,
@@ -312,7 +315,7 @@ def _turns(division_id: DivisionId) -> list[AssistantTurn]:
                 {"division_id": str(division_id), "round_number": 2},
             ),
         ),
-        _final("Prepared create/pair/start round 2 as one pending group."),
+        _final("Round 2 created and paired; starting the round is pending approval."),
     ]
 
 
@@ -517,63 +520,59 @@ def test_e8_complete_tui_workflow_acceptance(tmp_path: Path) -> None:
             assert len(session.service.audit_history()) == initial_audit_count
             assert _text(app, "#view-title") == "Standings"
 
-            # 2. Natural-language single proposal: faithful preview + reject (no writes).
+            # 2. Natural-language new result entry executes immediately without approval.
             await _send(pilot, app, "Record round 1 board 1 as 450-380.")
             assert len(provider.requests) == 4
-            reviews = session.pending_reviews()
-            assert len(reviews) == 1
-            assert reviews[0].proposal_id is not None
-            await _press(pilot, "v")
-            assert isinstance(app.screen, PendingReviewScreen)
-            preview = _text(app, "#pending-preview")
-            assert "Board 1: 1 Alice vs 2 Bob" in preview
-            assert "Score: 450 - 380" in preview
-            assert "Source: assistant" in preview
-            requests_before_reject = len(provider.requests)
-            await _press(pilot, "x")
-            assert "Rejected proposal" in _text(app, "#pending-result")
-            assert len(provider.requests) == requests_before_reject
-            assert session.tournament.state_version == initial_version
-            assert len(session.service.audit_history()) == initial_audit_count
-            await _press(pilot, "escape")
+            assert session.pending_reviews() == ()
+            assert session.tournament.state_version == initial_version + 1
+            assert len(session.service.audit_history()) == initial_audit_count + 1
+            recorded_entry = session.service.audit_history()[-1]
+            assert recorded_entry.operation == "result.game.record"
+            assert recorded_entry.source is ChangeSource.ASSISTANT
+            assert recorded_entry.actor == Actor("assistant", "Dornkirk Assistant")
+            assert _text(app, "#view-title") == "Pairings"
+            assert "Approval needed" not in _text(app, "#conversation-log")
 
-            # 3. Direct fast score entry and correction via keyboard modal.
+            # 3. Direct fast score entry records another new result immediately.
             await _press(pilot, "2")
             assert _text(app, "#view-title") == "Pairings"
             await _press(pilot, "e")
             assert isinstance(app.screen, ScoreEntryScreen)
+            for _ in range(3):
+                if "board 2" in _text(app, "#score-board").lower():
+                    break
+                await _press(pilot, "f3")
+            assert "board 2" in _text(app, "#score-board").lower()
             score_screen = app.screen
             score_screen.query_one("#score-input-1", Input).value = "400"
             score_screen.query_one("#score-input-2", Input).value = "350"
             await _press(pilot, "enter")
-            assert "Next: board 2" in _text(app, "#score-message")
-            assert session.tournament.state_version == initial_version + 1
-            await _press(pilot, "f2")
-            assert "Correct score" in _text(app, "#score-label-1")
-            score_screen.query_one("#score-input-1", Input).value = "410"
-            score_screen.query_one("#score-input-2", Input).value = "350"
-            await _press(pilot, "enter")
+            assert "Next: board 3" in _text(app, "#score-message")
             assert session.tournament.state_version == initial_version + 2
             await _press(pilot, "escape")
 
-            # 4. Stale assistant proposal prepared against the v(initial+2) state.
+            # 4. Approval-gated correction proposal prepared against v(initial+2).
             await _send(pilot, app, "Correct board 1 to 430-350.")
             assert len(provider.requests) == 6
             stale_id = session.pending_reviews()[-1].proposal_id
             assert stale_id is not None
 
-            # Direct correction advances state; stale proposal is now stale while
-            # unresolved boards 2/3 remain available for the valid group.
+            # Recording the remaining new result advances state; the pending
+            # correction is now stale while boards 2/3 are available for correction.
             await _press(pilot, "e")
             assert isinstance(app.screen, ScoreEntryScreen)
+            for _ in range(3):
+                if "board 3" in _text(app, "#score-board").lower():
+                    break
+                await _press(pilot, "f3")
+            assert "5 Eve score" in _text(app, "#score-label-1")
             score_screen = app.screen
-            assert "Correct score" in _text(app, "#score-label-1")
             score_screen.query_one("#score-input-1", Input).value = "420"
-            score_screen.query_one("#score-input-2", Input).value = "350"
+            score_screen.query_one("#score-input-2", Input).value = "300"
             await _press(pilot, "enter")
             assert session.tournament.state_version == initial_version + 3
             await _press(pilot, "escape")
-            direct_entries = session.service.audit_history()[-3:]
+            direct_entries = session.service.audit_history()[-2:]
             assert all(entry.source is ChangeSource.HUMAN for entry in direct_entries)
             assert all(
                 entry.actor == Actor("tui-director", "Tournament Director")
@@ -581,8 +580,8 @@ def test_e8_complete_tui_workflow_acceptance(tmp_path: Path) -> None:
             )
             assert all("proposal_id" in entry.details_dict() for entry in direct_entries)
 
-            # 5. Natural-language valid multi-result group prepared at current state.
-            await _send(pilot, app, "Record boards 2 and 3 as 410-350 and 420-300.")
+            # 5. Natural-language valid correction group prepared at current state.
+            await _send(pilot, app, "Correct boards 2 and 3 to 410-350 and 420-300.")
             assert len(provider.requests) == 8
             group_turn = _turns_seen(session)[-1]
             assert group_turn.ok
@@ -659,27 +658,30 @@ def test_e8_complete_tui_workflow_acceptance(tmp_path: Path) -> None:
             ] == list(group_proposal_ids)
             assert f"version: {version_after_group}" in _text(app, "#context-bar")
 
-            # 7. Generate next draft/pair/start round via assistant proposal group,
-            #    then confirm it after the provider is unavailable again.
+            # 7. Generate/pair next round immediately; start_round stays approval-gated.
             provider.fail = False
             await _send(pilot, app, "Generate, pair, and start round 2.")
             assert len(provider.requests) == requests_before_review + 2
+            round_two = session.tournament.divisions[0].rounds[-1]
+            assert round_two.number == 2
+            assert round_two.status.value == "draft"
+            assert round_two.pairing_provenance is not None
+            assert round_two.pairing_provenance.strategy_identifier == "seeded_random"
+            assert session.tournament.state_version == version_after_group + 2
             next_reviews = session.pending_reviews()
             assert len(next_reviews) == 1
-            assert next_reviews[0].kind is PendingReviewKind.GROUP
-            assert next_reviews[0].operations == ("create_round", "pair_round", "start_round")
-            next_group_id = next_reviews[0].group_id
-            assert next_group_id is not None
+            assert next_reviews[0].kind is PendingReviewKind.PROPOSAL
+            assert next_reviews[0].operations == ("start_round",)
+            next_proposal_id = next_reviews[0].proposal_id
+            assert next_proposal_id is not None
             provider.fail = True
             requests_before_next_confirm = len(provider.requests)
             await _press(pilot, "v")
             assert isinstance(app.screen, PendingReviewScreen)
             next_preview = _text(app, "#pending-preview")
-            assert "create_round" in next_preview
-            assert "pair_round" in next_preview
             assert "start_round" in next_preview
             await _press(pilot, "c")
-            assert "3 executed" in _text(app, "#pending-result")
+            assert "Confirmed proposal" in _text(app, "#pending-result")
             assert len(provider.requests) == requests_before_next_confirm
             await _press(pilot, "escape")
             assert session.tournament.state_version == version_after_group + 3
@@ -691,12 +693,12 @@ def test_e8_complete_tui_workflow_acceptance(tmp_path: Path) -> None:
             assert round_two.pairing_provenance.strategy_identifier == "seeded_random"
             next_entries = session.service.audit_history()[-3:]
             assert all(entry.source is ChangeSource.ASSISTANT for entry in next_entries)
-            assert all(entry.details_dict()["group_id"] == next_group_id for entry in next_entries)
             assert [entry.operation for entry in next_entries] == [
                 "round.create",
                 "round.pair",
                 "round.start",
             ]
+            assert next_entries[-1].details_dict()["proposal_id"] == next_proposal_id
 
             # 8. Navigate to generated round 2 and score through fast entry.
             await _press(pilot, "2")
@@ -748,14 +750,14 @@ def test_e8_complete_tui_workflow_acceptance(tmp_path: Path) -> None:
     assert copied_state == final_state
     assert copied_history == final_history
     assistant_entries = [entry for entry in final_history if entry.source is ChangeSource.ASSISTANT]
-    assert len(assistant_entries) == 5
-    assert all("proposal_id" in entry.details_dict() for entry in assistant_entries)
+    assert len(assistant_entries) == 6
+    assert len([entry for entry in assistant_entries if "proposal_id" in entry.details_dict()]) == 3
     grouped_ids = {
         entry.details_dict().get("group_id")
         for entry in assistant_entries
         if entry.details_dict().get("group_id") is not None
     }
-    assert len(grouped_ids) == 2
+    assert len(grouped_ids) == 1
     with SqliteTournamentRepository.open(copy_path) as repository:
         service = TournamentService(repository)
         standings = service.get_division_standings(final_state.divisions[0].id)

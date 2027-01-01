@@ -16,9 +16,13 @@ from dataclasses import dataclass
 
 from dornkirk.application.registry import (
     OPERATION_REGISTRY,
+    CreateRoundInput,
     OperationEntry,
     OperationKind,
     OperationRegistry,
+    PairRoundInput,
+    RecordGameResultInput,
+    RecordNoShowInput,
     StartTournamentInput,
 )
 from dornkirk.application.schemas import input_schema, schema_for_type
@@ -34,8 +38,20 @@ FOCUS_HUD_TOOL = "focus_hud"
 ADD_PLAYER_WITH_WESPA_TOOL = "add_player_with_wespa"
 VERIFY_PLAYER_WITH_WESPA_TOOL = "verify_player_with_wespa"
 START_TOURNAMENT_TOOL = "start_tournament"
+CREATE_ROUND_TOOL = "create_round"
+PAIR_ROUND_TOOL = "pair_round"
+RECORD_GAME_RESULT_TOOL = "record_game_result"
+RECORD_NO_SHOW_TOOL = "record_no_show"
 HIDDEN_PROPOSAL_OPERATIONS = frozenset(
-    {"add_player", "apply_wespa_player_record", "start_tournament"}
+    {
+        "add_player",
+        "apply_wespa_player_record",
+        "start_tournament",
+        "create_round",
+        "pair_round",
+        "record_game_result",
+        "record_no_show",
+    }
 )
 
 
@@ -246,6 +262,49 @@ def _workflow_tools() -> tuple[ToolDefinition, ...]:
                 "and rounds can be created and paired."
             ),
             input_schema=schema_for_type(StartTournamentInput),
+            kind=ToolKind.WORKFLOW,
+        ),
+        ToolDefinition(
+            name=CREATE_ROUND_TOOL,
+            description=(
+                "Create the next draft round in a division during an in-progress tournament. "
+                "Resolve division_id first with resolve_division. This executes immediately "
+                "without approval."
+            ),
+            input_schema=schema_for_type(CreateRoundInput),
+            kind=ToolKind.WORKFLOW,
+        ),
+        ToolDefinition(
+            name=PAIR_ROUND_TOOL,
+            description=(
+                "Create and persist a draft pairing for one round immediately without "
+                "approval. Resolve division_id first with resolve_division. Any missing "
+                "draft rounds up to the requested round are created automatically before "
+                "pairing. Pair only the rounds the operator requested and leave other "
+                "planned rounds unpaired. Use the typed strategy/options/seed/as_of_round "
+                "arguments from the registry pair_round schema."
+            ),
+            input_schema=schema_for_type(PairRoundInput),
+            kind=ToolKind.WORKFLOW,
+        ),
+        ToolDefinition(
+            name=RECORD_GAME_RESULT_TOOL,
+            description=(
+                "Record a new actual game result on an unresolved board immediately without "
+                "approval. This is only for first-time result entry; changing an existing "
+                "result requires propose_correct_game_result and operator approval."
+            ),
+            input_schema=schema_for_type(RecordGameResultInput),
+            kind=ToolKind.WORKFLOW,
+        ),
+        ToolDefinition(
+            name=RECORD_NO_SHOW_TOOL,
+            description=(
+                "Record a new no-show bye/forfeit pair on an unresolved board immediately "
+                "without approval. This is only for first-time result entry; changing an "
+                "existing result requires an approval-gated correction operation."
+            ),
+            input_schema=schema_for_type(RecordNoShowInput),
             kind=ToolKind.WORKFLOW,
         ),
     )

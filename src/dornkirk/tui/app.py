@@ -165,6 +165,11 @@ def _format_conversation_log(turns: Sequence[ConversationTurn]) -> Text:
                 f"  [{note.kind} pending] {note.identifier} {note.operation} "
                 f"[policy {note.confirmation_policy}] — press v to review\n"
             )
+        if turn.pending_notifications:
+            text.append(
+                "Approval needed: reply 'approve' or 'reject' in chat (or press v to review).\n",
+                style="bold yellow",
+            )
         for error in turn.errors:
             text.append(f"  [error/{error.category}] {error.name}: {error.message}\n")
         for conflict in turn.conflicts:
@@ -1880,8 +1885,8 @@ class ShellPane(Vertical):
             session.status_note = failure
         elif turn is not None:
             suffix = (
-                f" {turn.pending_count} pending item(s): open Pending Review (v) to "
-                "confirm or reject without another model call."
+                f" {turn.pending_count} pending item(s): reply 'approve' or 'reject' in chat "
+                "(or open Pending Review with v) without another model call."
                 if turn.pending_count
                 else ""
             )

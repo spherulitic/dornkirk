@@ -300,7 +300,7 @@ def test_proposal_pairing_errors_preserve_diagnostic_codes_messages_and_context(
     start_ready_tournament(service)
     create_draft_round(service)
     client, ids = make_client(service)
-    runtime = ToolRuntime(client, ASSISTANT)
+    runtime = ToolRuntime(client, ASSISTANT, service=service)
     snapshot = service.get_tournament()
     history = service.audit_history()
     clock_before = clock.calls
@@ -308,7 +308,7 @@ def test_proposal_pairing_errors_preserve_diagnostic_codes_messages_and_context(
     players = snapshot.divisions[0].players
 
     result = runtime.execute(
-        "propose_pair_round",
+        "pair_round",
         {
             "division_id": str(division_id),
             "round_number": 1,
@@ -339,7 +339,7 @@ def test_proposal_pairing_errors_preserve_diagnostic_codes_messages_and_context(
 
     # A manual draw missing active players is also rejected by engine validation.
     manual_result = runtime.execute(
-        "propose_pair_round",
+        "pair_round",
         {
             "division_id": str(division_id),
             "round_number": 1,

@@ -78,10 +78,18 @@ def test_catalog_uses_wespa_workflows_and_hides_untrusted_roster_proposals() -> 
     assert "propose_add_player" not in names
     assert "propose_apply_wespa_player_record" not in names
     assert "propose_start_tournament" not in names
+    assert "propose_create_round" not in names
+    assert "propose_pair_round" not in names
+    assert "propose_record_game_result" not in names
+    assert "propose_record_no_show" not in names
     assert {tool.name for tool in catalog.list_tools(ToolKind.WORKFLOW)} == {
         "add_player_with_wespa",
         "verify_player_with_wespa",
         "start_tournament",
+        "create_round",
+        "pair_round",
+        "record_game_result",
+        "record_no_show",
     }
 
 

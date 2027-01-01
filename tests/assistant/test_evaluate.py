@@ -61,7 +61,7 @@ def test_offline_evaluation_corpus_passes_deterministically_with_all_required_ca
     assert first.metrics.unintended_mutations == 0
     assert first.metrics.unintended_mutation_rate == 0.0
     assert first.metrics.proposal_accuracy == 1.0
-    assert first.metrics.proposal_checks_total >= 6
+    assert first.metrics.proposal_checks_total >= 4
     assert first.metrics.clarification_accuracy == 1.0
     assert first.metrics.clarification_checks_total >= 3
     assert first.metrics.tool_errors > 0
@@ -200,7 +200,7 @@ def test_live_evaluation_metrics_aggregate_fake_provider_clarification_and_failu
                 tool_calls=(
                     ToolCall(
                         "record",
-                        "propose_record_game_result",
+                        "propose_correct_game_result",
                         json.dumps(
                             {
                                 "division_id": division_id,
