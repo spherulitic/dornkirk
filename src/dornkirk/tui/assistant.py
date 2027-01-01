@@ -137,6 +137,10 @@ def _hud_focus_from_result(result: AssistantTurnResult) -> HudFocus | None:
         if execution.kind is ToolKind.WORKFLOW and execution.tool_name in {
             "add_player_with_wespa",
             "verify_player_with_wespa",
+            "create_round",
+            "pair_round",
+            "record_game_result",
+            "record_no_show",
         }:
             candidate = hud_focus_for_operation(execution.tool_name, execution.arguments)
             if candidate is not None:
@@ -301,6 +305,11 @@ class AssistantSessionGateway:
         self._turns.clear()
         if self._session is not None:
             self._session.reset_history()
+
+    def record_local_turn(self, turn: ConversationTurn) -> None:
+        """Append a deterministic local chat exchange without calling the provider."""
+
+        self._turns.append(turn)
 
     def send_message(self, message: str) -> ConversationTurn:
         """Run one bounded E7 turn and return framework-independent view data."""

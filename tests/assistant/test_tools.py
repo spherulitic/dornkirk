@@ -90,7 +90,16 @@ def test_catalog_generates_query_and_proposal_tool_per_registry_entry() -> None:
         proposal_tool_name(entry.name)
         for entry in OPERATION_REGISTRY
         if entry.kind is OperationKind.MUTATION
-        and entry.name not in {"add_player", "apply_wespa_player_record", "start_tournament"}
+        and entry.name
+        not in {
+            "add_player",
+            "apply_wespa_player_record",
+            "start_tournament",
+            "create_round",
+            "pair_round",
+            "record_game_result",
+            "record_no_show",
+        }
     }
     assert catalog.list_tools(ToolKind.REFERENCE)
     assert {tool.name for tool in catalog.list_tools(ToolKind.REFERENCE)} == {
@@ -101,8 +110,8 @@ def test_catalog_generates_query_and_proposal_tool_per_registry_entry() -> None:
         FOCUS_HUD_TOOL,
     }
     assert len(catalog.list_tools(ToolKind.QUERY)) == 6
-    assert len(catalog.list_tools(ToolKind.PROPOSAL)) == 36
-    assert len(catalog.list_tools(ToolKind.WORKFLOW)) == 3
+    assert len(catalog.list_tools(ToolKind.PROPOSAL)) == 32
+    assert len(catalog.list_tools(ToolKind.WORKFLOW)) == 7
 
 
 def test_tool_descriptions_schemas_and_order_are_deterministic_and_registry_driven() -> None:

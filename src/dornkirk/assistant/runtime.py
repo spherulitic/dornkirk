@@ -49,7 +49,14 @@ from dornkirk.application.registration import (
     resolve_wespa_players,
     verify_registered_player,
 )
-from dornkirk.application.registry import GetTournamentInput, StartTournamentInput
+from dornkirk.application.registry import (
+    CreateRoundInput,
+    GetTournamentInput,
+    PairRoundInput,
+    RecordGameResultInput,
+    RecordNoShowInput,
+    StartTournamentInput,
+)
 from dornkirk.application.schemas import JsonObject, JsonValue
 from dornkirk.application.service import TournamentService
 from dornkirk.assistant.bounding import BoundedJson, BoundsConfig, bound_json
@@ -73,9 +80,13 @@ from dornkirk.assistant.serialization import (
 )
 from dornkirk.assistant.tools import (
     ADD_PLAYER_WITH_WESPA_TOOL,
+    CREATE_ROUND_TOOL,
     FOCUS_HUD_TOOL,
     LIST_DIVISION_CANDIDATES_TOOL,
     LIST_PLAYER_CANDIDATES_TOOL,
+    PAIR_ROUND_TOOL,
+    RECORD_GAME_RESULT_TOOL,
+    RECORD_NO_SHOW_TOOL,
     RESOLVE_DIVISION_TOOL,
     RESOLVE_PLAYER_TOOL,
     START_TOURNAMENT_TOOL,
@@ -89,7 +100,7 @@ from dornkirk.assistant.tools import (
     ToolCatalog,
     VerifyPlayerWithWespaInput,
 )
-from dornkirk.domain import DomainError, Player, Tournament
+from dornkirk.domain import DomainError, Player, Tournament, TournamentStatus
 from dornkirk.domain.errors import NotFoundError
 from dornkirk.rules import RulesError
 from dornkirk.tournament_plan import PlanError
@@ -323,8 +334,38 @@ class ToolRuntime:
         return self._finish_success(tool.name, proposal, content)
 
     # ------------------------------------------------------------------
-    # Immediate setup workflows
+    # Immediate workflows
     # ------------------------------------------------------------------
+    def _create_missing_rounds(self, arguments: PairRoundInput) -> None:
+        service = self._service
+        if service is None:
+            raise InvalidOperationInputError(
+                PAIR_ROUND_TOOL,
+                "pairing requires a bound tournament service",
+            )
+        try:
+            tournament = service.get_tournament()
+        except _EXPECTED_ERRORS:
+            return
+        if tournament.status is not TournamentStatus.IN_PROGRESS:
+            return
+        division = next(
+            (item for item in tournament.divisions if item.id == arguments.division_id),
+            None,
+        )
+        if division is None:
+            return
+        existing = {round_.number for round_ in division.rounds}
+        next_number = max(existing, default=0) + 1
+        limit = min(arguments.round_number, tournament.planned_rounds)
+        while next_number <= limit:
+            service.create_round(
+                arguments.division_id,
+                round_number=next_number,
+                context=self._context,
+            )
+            next_number += 1
+
     def _execute_workflow(
         self,
         tool: ToolDefinition,
@@ -403,6 +444,125 @@ class ToolRuntime:
                 "tournament_id": str(tournament.id),
                 "state_version": tournament.state_version,
                 "status": tournament.status.value,
+            }
+            return self._finish_success(tool.name, tournament, payload)
+        if tool.name == CREATE_ROUND_TOOL:
+            decoded = decode_operation_input(
+                "create_round", arguments if arguments is not None else "{}"
+            )
+            if not isinstance(decoded, CreateRoundInput):
+                raise TypeError("workflow decoder returned an unexpected input")
+            if self._service is None:
+                raise InvalidOperationInputError(
+                    tool.name,
+                    "creating a round requires a bound tournament service",
+                )
+            tournament = self._service.create_round(
+                decoded.division_id,
+                round_number=decoded.round_number,
+                context=self._context,
+            )
+            payload = {
+                "tournament_id": str(tournament.id),
+                "state_version": tournament.state_version,
+                "round_number": (
+                    decoded.round_number
+                    if decoded.round_number is not None
+                    else len(
+                        next(
+                            division
+                            for division in tournament.divisions
+                            if division.id == decoded.division_id
+                        ).rounds
+                    )
+                ),
+            }
+            return self._finish_success(tool.name, tournament, payload)
+        if tool.name == PAIR_ROUND_TOOL:
+            decoded = decode_operation_input(
+                "pair_round", arguments if arguments is not None else "{}"
+            )
+            if not isinstance(decoded, PairRoundInput):
+                raise TypeError("workflow decoder returned an unexpected input")
+            if self._service is None:
+                raise InvalidOperationInputError(
+                    tool.name,
+                    "pairing a round requires a bound tournament service",
+                )
+            self._create_missing_rounds(decoded)
+            tournament = self._service.pair_round(
+                decoded.division_id,
+                decoded.round_number,
+                strategy=decoded.strategy,
+                options=decoded.options,
+                context=self._context,
+                seed=decoded.seed,
+                as_of_round=decoded.as_of_round,
+            )
+            round_ = self._service.get_round(decoded.division_id, decoded.round_number)
+            payload = {
+                "tournament_id": str(tournament.id),
+                "state_version": tournament.state_version,
+                "round_number": decoded.round_number,
+                "round_status": round_.status.value,
+                "board_count": len(round_.boards),
+            }
+            return self._finish_success(tool.name, tournament, payload)
+        if tool.name == RECORD_GAME_RESULT_TOOL:
+            decoded = decode_operation_input(
+                "record_game_result",
+                arguments if arguments is not None else "{}",
+            )
+            if not isinstance(decoded, RecordGameResultInput):
+                raise TypeError("workflow decoder returned an unexpected input")
+            if self._service is None:
+                raise InvalidOperationInputError(
+                    tool.name,
+                    "recording a result requires a bound tournament service",
+                )
+            tournament = self._service.record_game_result(
+                decoded.division_id,
+                decoded.round_number,
+                decoded.board_number,
+                decoded.score_1,
+                decoded.score_2,
+                context=self._context,
+            )
+            payload = {
+                "tournament_id": str(tournament.id),
+                "state_version": tournament.state_version,
+                "round_number": decoded.round_number,
+                "board_number": decoded.board_number,
+                "score_1": decoded.score_1,
+                "score_2": decoded.score_2,
+            }
+            return self._finish_success(tool.name, tournament, payload)
+        if tool.name == RECORD_NO_SHOW_TOOL:
+            decoded = decode_operation_input(
+                "record_no_show",
+                arguments if arguments is not None else "{}",
+            )
+            if not isinstance(decoded, RecordNoShowInput):
+                raise TypeError("workflow decoder returned an unexpected input")
+            if self._service is None:
+                raise InvalidOperationInputError(
+                    tool.name,
+                    "recording a no-show requires a bound tournament service",
+                )
+            tournament = self._service.record_no_show(
+                decoded.division_id,
+                decoded.round_number,
+                decoded.board_number,
+                decoded.absent_player_id,
+                context=self._context,
+                bye_spread=decoded.bye_spread,
+                forfeit_spread=decoded.forfeit_spread,
+            )
+            payload = {
+                "tournament_id": str(tournament.id),
+                "state_version": tournament.state_version,
+                "round_number": decoded.round_number,
+                "board_number": decoded.board_number,
             }
             return self._finish_success(tool.name, tournament, payload)
         raise InvalidOperationInputError(tool.name, f"unknown workflow tool {tool.name!r}")

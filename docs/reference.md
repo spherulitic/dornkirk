@@ -70,12 +70,14 @@ and a single SQLite tournament file, a client can:
   its own version increment, audit entry, and `group_id`/item metadata (partial independent
   semantics, no group rollback or silent replanning);
 - expose registry-derived assistant tools through `dornkirk.assistant`: 45 registered
-  operations generate 6 read-only `query_<operation>` and 36 pending-only
-  `propose_<operation>` tools plus five deterministic reference/display tools and three
+  operations generate 6 read-only `query_<operation>` and 32 pending-only
+  `propose_<operation>` tools plus five deterministic reference/display tools and seven
   immediate workflows (`add_player_with_wespa`, `verify_player_with_wespa`,
-  `start_tournament`). The model-facing proposal tools for `add_player`,
-  `apply_wespa_player_record`, and `start_tournament` are deliberately hidden so roster
-  changes use the WESPA-first workflows and starting is immediate. Tool schemas use
+  `start_tournament`, `create_round`, `pair_round`, `record_game_result`,
+  `record_no_show`). The model-facing proposal tools for `add_player`,
+  `apply_wespa_player_record`, `start_tournament`, `create_round`, `pair_round`,
+  `record_game_result`, and `record_no_show` are deliberately hidden. New results and
+  pairings execute immediately without approval; corrections remain approval-gated. Tool schemas use
   schema/type-driven JSON decoding into frozen E6 input contracts, discriminator/context
   handling for pairing and E4 plan option unions, bounded deterministic JSON results with
   explicit truncation metadata and retrievable full results, and an offline scripted/fake
@@ -94,11 +96,11 @@ and a single SQLite tournament file, a client can:
   model turn become one E7.1 sequential group; contradictory or invalid entries are
   withheld/reported without blocking unrelated valid items; general confirmation/execution
   remains external via `ProposalClient` and never requires another model call. The
-  immediate workflows (WESPA-first setup add/verify and non-destructive start) execute with
-  assistant attribution and return completed results instead of pending proposals. Missing
-  draft rounds are inserted as `create_round` items before requested `pair_round` proposals
-  in the same sequential pending group, so pairing requests create rounds automatically;
-  pairing only requested rounds leaves other planned rounds unpaired;
+  immediate workflows (WESPA-first setup add/verify, non-destructive start, create/pair
+  round, and first-time result/no-show recording) execute with assistant attribution and
+  return completed results instead of pending proposals. `pair_round` auto-creates missing
+  draft rounds; pairing only requested rounds leaves other planned rounds unpaired.
+  Correction operations remain pending approval;
 - connect a BYOK hosted OpenAI-compatible model (including DeepSeek) through
   `dornkirk.assistant.openai_compatible` using only the standard library HTTP/JSON client
   (no mandatory provider SDK). `OpenAICompatibleConfig` / `OpenAICompatibleProvider` map
@@ -206,8 +208,8 @@ Remaining limitations:
   `AssistantSession` turn loop with scripted or provider-supplied models, and the stdlib
   BYOK OpenAI-compatible/DeepSeek adapter plus offline/live evaluation harness. General
   proposals still require external confirmation via the shared `ProposalClient`; only the
-  explicit WESPA-first setup add/verify workflows and non-destructive start execute
-  immediately.
+  explicit immediate workflows (WESPA setup add/verify, non-destructive start, create/pair
+  round, and new result/no-show recording) execute immediately.
 - Assistant hosted-provider support is non-streaming only and does not claim offline/local
   model quality or availability; no retrieval over manuals/documents, web front end,
   multi-user/server auth, streaming responses, hosted artifact service, or autonomous
@@ -329,11 +331,13 @@ focus to the shell view.
   (absent player `1`/`2` plus optional bye/forfeit spreads), `Ctrl+G` returns to game or
   correction entry, and `Esc` closes back to structured views. Resolved game boards open
   in correction mode with current scores prefilled; recorded bye/forfeit boards let you
-  correct spreads. Routine game/no-show/correction operations are `ConfirmationPolicy.NONE`
+  correct spreads. New game/no-show recording operations are `ConfirmationPolicy.NONE`
   and execute immediately through the shared `ProposalClient` with human attribution
   (`tui-director` / `Tournament Director`, `ChangeSource.HUMAN`), appending `proposal_id`
-  and refreshing session/shell state/version/views. Inline validation/domain errors keep
-  the inputs and screen context and never partially write state/version/audit history.
+  and refreshing session/shell state/version/views. Corrections are `CONFIRM`: they leave
+  a pending proposal and show a pending-review message instead of committing directly.
+  Inline validation/domain errors keep the inputs and screen context and never partially
+  write state/version/audit history.
   Non-`NONE` direct operations are not auto-approved: they surface a clear message and
   leave the proposal pending for the explicit review flow.
 - **Conversation dock (default chat mode; `c`, Enter; `d` debug):** a full-width dock at
@@ -346,7 +350,10 @@ focus to the shell view.
   key; `Esc` closes it). The structured browser/HUD remains above it. Assistant actions
   and confirmed pending work focus the affected HUD view/division/round (roster,
   pairings/round/board, results, or standings); display-only requests use `focus_hud` or
-  grounded queries and change no tournament data while preserving chat focus. Enter
+  grounded queries and change no tournament data while preserving chat focus. When
+  approval-gated work is pending, the chat displays an explicit approval notice and the
+  operator can reply `approve`/`reject` (or `approve N`/`reject N` for multiple items)
+  without another model call; Pending Review `v` remains available. Enter
   submits without
   blocking the UI event loop (the provider/tool turn runs in a worker thread while the
   event loop can still browse/update progress). Assistant prose appears in the chat; the
@@ -357,11 +364,14 @@ focus to the shell view.
   current opened tournament; opening/closing/switching resets the bound `AssistantSession`
   and history, and `TournamentSession.reset_conversation()` clears memory only. General
   assistant mutations remain pending through the shared `ProposalClient` until
-  explicit operator confirmation. The immediate workflows are the deliberate exception:
-  adding/verifying a player during setup and non-destructive start_tournament execute
-  immediately with assistant attribution (setup adds unverified on outage/ambiguity so
-  the start gate remains authoritative), and pairing requests auto-create missing draft
-  rounds in the same pending group. No general confirm/execute tool is exposed. Provider
+  explicit operator confirmation; chat `/approve`-style replies use the same
+  confirmation path with no model call. The immediate workflows are the deliberate
+  exception: setup add/verify, non-destructive start_tournament, create_round/pair_round,
+  and new `record_game_result`/`record_no_show` execute immediately with assistant
+  attribution (setup adds unverified on outage/ambiguity so the start gate remains
+  authoritative; pair_round auto-creates missing rounds). Corrections to already-entered
+  results use CONFIRM and explicitly ask for approval. No general confirm/execute tool is
+  exposed. Provider
   failures/malformed responses appear gracefully as structured errors; while
   unavailable, structured browsing, score entry, pending confirm/reject, and artifact
   opening continue to work.
@@ -538,9 +548,11 @@ workflows share it:
 unverified players directly; the WESPA-first path is the default for TUI/assistant setup.
 Assistant tools `add_player_with_wespa` and `verify_player_with_wespa` execute immediately
 during setup with assistant attribution and create no pending proposal. The model-facing
-`propose_add_player`, `propose_apply_wespa_player_record`, and `propose_start_tournament`
-tools are hidden; `start_tournament` executes immediately without Pending Review, and
-pairing requests auto-create missing draft rounds. Explicit
+`propose_add_player`, `propose_apply_wespa_player_record`, `propose_start_tournament`,
+`propose_create_round`, `propose_pair_round`, `propose_record_game_result`, and
+`propose_record_no_show` tools are hidden; start/create/pair/new-result workflows execute
+immediately without Pending Review, pair_round creates missing draft rounds, and changing
+an existing result requires approval. Explicit
 new-player confirmation still uses the registered `mark_player_new_unrated` operation and
 remains a pending proposal in the assistant flow.
 
@@ -868,9 +880,11 @@ unit, CLI, and acceptance suites against temporary SQLite files.
 The application package registers every current public operation and query (45 entries:
 39 mutations and 6 queries) with frozen typed input contracts, deterministic
 JSON-compatible schemas, preconditions/error shapes, and a central confirmation policy.
-Queries, routine mutations, and non-destructive `start_tournament` use
-`ConfirmationPolicy.NONE`; deliberate operations (`apply_wespa_player_record`,
-`complete_tournament`, `convert_game_to_bye_forfeit`, `mark_player_new_unrated`,
+Queries, routine mutations, non-destructive `start_tournament`, new result/no-show
+recording, and round/pairing creation use `ConfirmationPolicy.NONE`; deliberate
+operations and result changes (`apply_wespa_player_record`, `complete_tournament`,
+`convert_game_to_bye_forfeit`, `correct_bye_forfeit_spread`, `correct_game_result`,
+`correct_standalone_outcome_spread`, `mark_player_new_unrated`, `record_make_up_game`,
 `remove_player`, `reopen_tournament`, `repair_round`, `start_round`, `withdraw_player`)
 require `ConfirmationPolicy.CONFIRM`.
 Reference helpers `resolve_division`/`resolve_player`
@@ -1042,12 +1056,12 @@ boundary (`Provider`, `CompletionRequest`, `AssistantTurn`, `ToolCall`, `ToolDef
 explicit setup workflows) with an assistant `RequestContext`; it exposes generated
 query/proposal tools, deterministic reference tools (`resolve_division`, `resolve_player`,
 `list_division_candidates`, `list_player_candidates`, `focus_hud`), and the immediate
-workflows `add_player_with_wespa`/`verify_player_with_wespa`/`start_tournament`. General
-proposal tools never confirm or execute proposals; only those immediate workflows mutate
-state directly (start is non-destructive; setup add/verify use the read-only WESPA lookup
-boundary). The model-facing catalog hides `propose_add_player`,
-`propose_apply_wespa_player_record`, and `propose_start_tournament`. `focus_hud` is a
-non-mutating HUD navigation hint for display requests. `decode_operation_input` converts JSON tool arguments into the
+workflows `add_player_with_wespa`/`verify_player_with_wespa`/`start_tournament`/
+`create_round`/`pair_round`/`record_game_result`/`record_no_show`. General proposal tools
+never confirm or execute proposals; only those immediate workflows mutate state directly
+(setup add/verify use the read-only WESPA lookup boundary; start/create/pair/new result
+are non-destructive to prior data). The model-facing catalog hides their propose_*
+counterparts. `focus_hud` is a non-mutating HUD navigation hint for display requests. `decode_operation_input` converts JSON tool arguments into the
 matching E6 frozen input dataclasses, validating nested/recursive plans, enums, UUID/domain
 IDs, tuples, mappings, unions, literals, and defaults into typed
 `InvalidOperationInputError` field-path failures without side effects. Tool schemas expose
@@ -1071,9 +1085,9 @@ round scope identifiers as prompt context—never a cached authoritative snapsho
 turn builds stable testable system instructions (`ASSISTANT_SYSTEM_INSTRUCTIONS` /
 `build_session_instructions`), conversation history, and E7.2 tool definitions; calls the
 provider; executes read-only query/reference/display tools, pending-only general proposal
-tools, and the immediate workflows (WESPA setup and non-destructive start); missing draft
-rounds requested via pair_round are inserted as create_round group items; appends bounded
-tool-result messages; and
+tools, and immediate workflows (WESPA setup, start, create/pair round, new result/no-show);
+pair_round creates missing draft rounds immediately; appends bounded tool-result messages;
+and
 iterates to final assistant text or a typed structured failure. `SessionBounds` limits
 provider iterations, tool calls per iteration/total, history
 size, and optional timeout via an injectable monotonic clock.
@@ -1097,8 +1111,10 @@ The session never invokes general confirmation/execution; external callers confi
 pending proposals/groups through the shared `ProposalClient` even when the session/provider
 is gone, and pending work stays session-scoped while confirmed audit entries retain
 assistant attribution, `proposal_id`, and group metadata. The deliberate exception is the
-immediate workflows (WESPA setup and non-destructive start), which call deterministic
-application operations immediately and record direct assistant-attributed audit entries. No transcript persistence
+immediate workflows (WESPA setup, start, create/pair round, new result/no-show), which
+call deterministic application operations immediately and record direct
+assistant-attributed audit entries; corrections and other deliberate operations remain
+approval-gated. No transcript persistence
 or schema change is added.
 
 ### BYOK OpenAI-compatible adapter and assistant evaluation (E7.4)
@@ -1138,7 +1154,8 @@ domain failure, provider unavailability, and prompt injection through player/div
 names. The harness snapshots tournament state, audit history, and clock reads around every
 assistant turn to prove unintended mutation count/rate is zero for general proposal
 turns; pending proposals/groups and external confirmation are verified separately, and
-the WESPA setup workflows are tested explicitly as intentional immediate mutations. The
+the immediate setup/start/round-pairing/new-result workflows are tested explicitly as
+intentional direct operations. The
 offline CLI/API
 (`run_offline_evaluation`, `EvaluationSummary.to_json`, `main`) emits structured JSON with
 scenario checks and metrics and returns nonzero on failure. The opt-in live API/CLI

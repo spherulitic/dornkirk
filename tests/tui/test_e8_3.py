@@ -116,7 +116,7 @@ def _record_call(
 ) -> ToolCall:
     return _call(
         call_id,
-        "propose_record_game_result",
+        "propose_correct_game_result",
         {
             "division_id": str(division_id),
             "round_number": round_number,
@@ -787,6 +787,7 @@ def test_app_conversation_pending_confirm_reject_no_provider_calls_and_refresh(
 ) -> None:
     path = tmp_path / "conversation.db"
     create_conversation_fixture(path)
+    _record_initial_outcomes(path)
     tournament = _read_tournament(path)
     division = _division(tournament)
     turns = [
@@ -890,6 +891,7 @@ def test_app_conversation_group_conflict_clarification_confirms_independently(
 ) -> None:
     path = tmp_path / "conversation.db"
     create_conversation_fixture(path)
+    _record_initial_outcomes(path)
     tournament = _read_tournament(path)
     division = _division(tournament)
     turns = [
@@ -1009,12 +1011,12 @@ def test_app_generate_next_round_group_and_score_after(tmp_path: Path) -> None:
         _tool_turn(
             _call(
                 "create-round",
-                "propose_create_round",
+                "create_round",
                 {"division_id": str(division.id), "round_number": 2},
             ),
             _call(
                 "pair-round",
-                "propose_pair_round",
+                "pair_round",
                 {
                     "division_id": str(division.id),
                     "round_number": 2,
@@ -1029,7 +1031,7 @@ def test_app_generate_next_round_group_and_score_after(tmp_path: Path) -> None:
                 {"division_id": str(division.id), "round_number": 2},
             ),
         ),
-        _final("Prepared create/pair/start round 2 as one pending group."),
+        _final("Round 2 created and paired; starting the round is pending approval."),
     ]
 
     async def scenario() -> None:
@@ -1041,21 +1043,24 @@ def test_app_generate_next_round_group_and_score_after(tmp_path: Path) -> None:
             shell = _shell(app)
             version_before = session.tournament.state_version
             await _send_message(pilot, app, shell, "Generate and start round 2.")
+            round_two = session.tournament.divisions[0].rounds[-1]
+            assert round_two.number == 2
+            assert round_two.pairing_provenance is not None
+            assert round_two.pairing_provenance.strategy_identifier == "seeded_random"
+            assert session.tournament.state_version == version_before + 2
             reviews = session.pending_reviews()
             assert len(reviews) == 1
-            assert reviews[0].operations == ("create_round", "pair_round", "start_round")
-            assert len(reviews[0].items) == 3
+            assert reviews[0].operations == ("start_round",)
             requests_before_confirm = len(provider.requests)
             await _press(pilot, "escape")
             await _press(pilot, "v")
             preview = _text(app, "#pending-preview")
             assert "Pairing provenance" not in preview
-            assert "create_round" in preview
-            assert "pair_round" in preview
             assert "start_round" in preview
             await _press(pilot, "c")
             result = _text(app, "#pending-result")
-            assert "3 executed" in result
+            assert "start_round" in result
+            assert "Confirmed proposal" in result
             assert len(provider.requests) == requests_before_confirm
             await _press(pilot, "escape")
             assert session.tournament.state_version == version_before + 3
@@ -1096,12 +1101,12 @@ def test_app_pending_group_accepts_swiss_options_and_as_of_round(tmp_path: Path)
         _tool_turn(
             _call(
                 "create-round",
-                "propose_create_round",
+                "create_round",
                 {"division_id": str(division.id), "round_number": 2},
             ),
             _call(
                 "pair-round",
-                "propose_pair_round",
+                "pair_round",
                 {
                     "division_id": str(division.id),
                     "round_number": 2,
@@ -1112,7 +1117,7 @@ def test_app_pending_group_accepts_swiss_options_and_as_of_round(tmp_path: Path)
                 },
             ),
         ),
-        _final("Prepared create/pair round 2 with Swiss options as one pending group."),
+        _final("Round 2 created and paired with Swiss options immediately."),
     ]
 
     async def scenario() -> None:
@@ -1124,20 +1129,7 @@ def test_app_pending_group_accepts_swiss_options_and_as_of_round(tmp_path: Path)
             shell = _shell(app)
             version_before = session.tournament.state_version
             await _send_message(pilot, app, shell, "Generate round 2 with Swiss using round 1.")
-            reviews = session.pending_reviews()
-            assert len(reviews) == 1
-            assert reviews[0].operations == ("create_round", "pair_round")
-            requests_before_confirm = len(provider.requests)
-            await _press(pilot, "escape")
-            await _press(pilot, "v")
-            preview = _text(app, "#pending-preview")
-            assert "create_round" in preview
-            assert "pair_round" in preview
-            await _press(pilot, "c")
-            result = _text(app, "#pending-result")
-            assert "2 executed" in result
-            assert len(provider.requests) == requests_before_confirm
-            await _press(pilot, "escape")
+            assert session.pending_reviews() == ()
             assert session.tournament.state_version == version_before + 2
             round_two = session.tournament.divisions[0].rounds[-1]
             assert round_two.number == 2
@@ -1361,5 +1353,176 @@ def test_app_chat_auto_scrolls_to_newest_message(tmp_path: Path) -> None:
             log = static_text(shell.query_one("#conversation-log", Static))
             assert "Message 7" in log
             assert "Assistant response 7." in log
+
+    asyncio.run(scenario())
+
+
+def _record_initial_outcomes(path: Path) -> None:
+    human = RequestContext(Actor("director", "Tournament Director"), ChangeSource.HUMAN)
+    with SqliteTournamentRepository.open(path) as repository:
+        service = TournamentService(repository)
+        tournament = service.get_tournament()
+        division = _division(tournament)
+        service.record_game_result(division.id, 1, 1, 450, 380, context=human)
+        service.record_game_result(division.id, 1, 2, 410, 390, context=human)
+
+
+def test_app_chat_approval_and_rejection_without_provider_call(tmp_path: Path) -> None:
+    path = tmp_path / "conversation.db"
+    create_conversation_fixture(path)
+    _record_initial_outcomes(path)
+    tournament = _read_tournament(path)
+    division = _division(tournament)
+    warnings_turn = _call(
+        "correct-board-1",
+        "propose_correct_game_result",
+        {
+            "division_id": str(division.id),
+            "round_number": 1,
+            "board_number": 1,
+            "score_1": 460,
+            "score_2": 390,
+        },
+    )
+    rejection_turn = _call(
+        "correct-board-1-again",
+        "propose_correct_game_result",
+        {
+            "division_id": str(division.id),
+            "round_number": 1,
+            "board_number": 1,
+            "score_1": 470,
+            "score_2": 350,
+        },
+    )
+    turns = [
+        _tool_turn(warnings_turn),
+        _final("Approval needed: correct board 1 to 460-390. Reply approve or reject."),
+        _tool_turn(rejection_turn),
+        _final("Approval needed: correct board 1 to 470-350. Reply approve or reject."),
+    ]
+
+    async def scenario() -> None:
+        provider = _SequenceProvider(turns)
+        session = TournamentSession(
+            assistant=AssistantSessionGateway(provider=provider),
+        )
+        app = DornkirkTuiApp(session=session, startup_path=path)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            shell = _shell(app)
+            input_widget = shell.query_one("#assistant-input", Input)
+
+            await _send_message(pilot, app, shell, "Correct board 1 to 460-390.")
+            assert len(provider.requests) == 2
+            assert len(session.pending_reviews()) == 1
+            log = static_text(shell.query_one("#conversation-log", Static))
+            assert "Approval needed: reply 'approve' or 'reject' in chat" in log
+            version_before = session.tournament.state_version
+            audit_before = session.service.audit_history()
+            requests_before = len(provider.requests)
+            await _send_message(pilot, app, shell, "approve")
+            assert len(provider.requests) == requests_before
+            assert session.tournament.state_version == version_before + 1
+            board_one = session.score_board(1)
+            assert board_one is not None
+            assert (board_one.score_1, board_one.score_2) == (460, 390)
+            assert session.service.audit_history()[-1].operation == "result.game.correct"
+            assert session.service.audit_history()[-1].source is ChangeSource.ASSISTANT
+            assert session.pending_reviews() == ()
+            assert static_text(shell.query_one("#view-title", Static)) == "Pairings"
+            assert app.focused is input_widget
+            local_turn = session.conversation_turns[-1]
+            assert local_turn.user_message == "approve"
+            assert local_turn.assistant_text is not None
+            assert "Confirmed proposal" in local_turn.assistant_text
+
+            await _send_message(pilot, app, shell, "Correct board 1 to 470-350.")
+            assert len(provider.requests) == requests_before + 2
+            assert len(session.pending_reviews()) == 1
+            version_before_reject = session.tournament.state_version
+            audit_before_reject = session.service.audit_history()
+            requests_before_reject = len(provider.requests)
+            await _send_message(pilot, app, shell, "reject")
+            assert len(provider.requests) == requests_before_reject
+            assert session.tournament.state_version == version_before_reject
+            assert session.service.audit_history() == audit_before_reject
+            assert session.pending_reviews() == ()
+            rejected_turn = session.conversation_turns[-1]
+            assert rejected_turn.assistant_text is not None
+            assert "Rejected proposal" in rejected_turn.assistant_text
+            assert app.focused is input_widget
+            del audit_before
+
+    asyncio.run(scenario())
+
+
+def test_app_chat_approval_requires_number_when_multiple_pending(tmp_path: Path) -> None:
+    path = tmp_path / "conversation.db"
+    create_conversation_fixture(path)
+    _record_initial_outcomes(path)
+    tournament = _read_tournament(path)
+    division = _division(tournament)
+    turns = [
+        _tool_turn(
+            _call(
+                "correct-1",
+                "propose_correct_game_result",
+                {
+                    "division_id": str(division.id),
+                    "round_number": 1,
+                    "board_number": 1,
+                    "score_1": 460,
+                    "score_2": 390,
+                },
+            )
+        ),
+        _final("Approval needed for board 1. Reply approve or reject."),
+        _tool_turn(
+            _call(
+                "correct-2",
+                "propose_correct_game_result",
+                {
+                    "division_id": str(division.id),
+                    "round_number": 1,
+                    "board_number": 2,
+                    "score_1": 420,
+                    "score_2": 380,
+                },
+            )
+        ),
+        _final("Approval needed for board 2. Reply approve or reject."),
+    ]
+
+    async def scenario() -> None:
+        provider = _SequenceProvider(turns)
+        session = TournamentSession(
+            assistant=AssistantSessionGateway(provider=provider),
+        )
+        app = DornkirkTuiApp(session=session, startup_path=path)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            shell = _shell(app)
+            await _send_message(pilot, app, shell, "Correct board 1 to 460-390.")
+            await _send_message(pilot, app, shell, "Correct board 2 to 420-380.")
+            assert len(session.pending_reviews()) == 2
+            requests_before = len(provider.requests)
+            version_before = session.tournament.state_version
+            await _send_message(pilot, app, shell, "approve")
+            assert len(provider.requests) == requests_before
+            assert session.tournament.state_version == version_before
+            assert len(session.pending_reviews()) == 2
+            clarification = session.conversation_turns[-1]
+            assert clarification.assistant_text is not None
+            assert "Multiple approvals are pending" in clarification.assistant_text
+            assert "approve N" in clarification.assistant_text
+
+            await _send_message(pilot, app, shell, "approve 2")
+            assert len(provider.requests) == requests_before
+            assert session.tournament.state_version == version_before + 1
+            board_two = session.score_board(2)
+            assert board_two is not None
+            assert (board_two.score_1, board_two.score_2) == (420, 380)
+            assert len(session.pending_reviews()) == 1
 
     asyncio.run(scenario())

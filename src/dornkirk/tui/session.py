@@ -276,12 +276,21 @@ class AssistantGateway(AssistantStatus, Protocol):
 
     def reset_conversation(self) -> None: ...
 
+    def record_local_turn(self, turn: ConversationTurn) -> None: ...
+
     @property
     def conversation_turns(self) -> tuple[ConversationTurn, ...]: ...
 
 
 def _is_conversation_gateway(value: object) -> TypeGuard[AssistantGateway]:
-    methods = ("bind", "unbind", "update_scope", "send_message", "reset_conversation")
+    methods = (
+        "bind",
+        "unbind",
+        "update_scope",
+        "send_message",
+        "reset_conversation",
+        "record_local_turn",
+    )
     return isinstance(getattr(value, "available", None), bool) and all(
         callable(getattr(value, name, None)) for name in methods
     )
@@ -321,6 +330,10 @@ class DisconnectedAssistant:
         del scope
 
     def reset_conversation(self) -> None:
+        return None
+
+    def record_local_turn(self, turn: ConversationTurn) -> None:
+        del turn
         return None
 
     def send_message(self, message: str) -> ConversationTurn:
@@ -1341,6 +1354,148 @@ class TournamentSession:
         if gateway is not None and self._service is not None:
             gateway.update_scope(self._assistant_scope())
 
+    def _assistant_pending_reviews(self) -> tuple[PendingReviewItem, ...]:
+        return tuple(review for review in self.pending_reviews() if review.source == "assistant")
+
+    @staticmethod
+    def _format_pending_review_choices(reviews: tuple[PendingReviewItem, ...]) -> str:
+        lines = ["Multiple approvals are pending. Reply 'approve N' or 'reject N':"]
+        for index, review in enumerate(reviews, start=1):
+            identifier = review.proposal_id or review.group_id or review.review_id
+            lines.append(f"{index}. {review.kind.value} {identifier}: {review.operation}")
+        return "\n".join(lines)
+
+    def _local_approval_turn(
+        self,
+        message: str,
+        assistant_text: str,
+        *,
+        ok: bool,
+        hud_focus: HudFocus | None = None,
+    ) -> ConversationTurn:
+        return ConversationTurn(
+            user_message=message,
+            assistant_text=assistant_text,
+            finish_reason=None,
+            iterations=0,
+            tool_call_count=0,
+            query_artifacts=(),
+            clarifications=(),
+            pending_proposals=(),
+            pending_groups=(),
+            errors=(),
+            conflicts=(),
+            ok=ok,
+            hud_focus=hud_focus,
+        )
+
+    def _handle_chat_approval(self, message: str) -> ConversationTurn | None:
+        reviews = self._assistant_pending_reviews()
+        if not reviews:
+            return None
+        tokens = message.strip().split()
+        if not tokens:
+            return None
+        action_word = tokens[0].casefold()
+        approve_words = {"approve", "approved", "confirm", "confirmed", "yes", "y"}
+        reject_words = {"reject", "rejected", "deny", "denied", "no", "n"}
+        if action_word in approve_words:
+            action = "approve"
+        elif action_word in reject_words:
+            action = "reject"
+        else:
+            return None
+        target_tokens = tokens[1:]
+        review: PendingReviewItem | None = None
+        if not target_tokens:
+            if len(reviews) == 1:
+                review = reviews[0]
+            else:
+                return self._local_approval_turn(
+                    message,
+                    self._format_pending_review_choices(reviews),
+                    ok=True,
+                )
+        elif len(target_tokens) == 1:
+            target = target_tokens[0]
+            if target.isdigit():
+                index = int(target) - 1
+                if 0 <= index < len(reviews):
+                    review = reviews[index]
+            else:
+                for candidate in reviews:
+                    identifiers = {
+                        candidate.review_id,
+                        candidate.proposal_id,
+                        candidate.group_id,
+                    }
+                    if target in identifiers:
+                        review = candidate
+                        break
+            if review is None:
+                return self._local_approval_turn(
+                    message,
+                    "Unknown approval target. " + self._format_pending_review_choices(reviews),
+                    ok=False,
+                )
+        else:
+            return self._local_approval_turn(
+                message,
+                self._format_pending_review_choices(reviews),
+                ok=True,
+            )
+        try:
+            if review.kind is PendingReviewKind.PROPOSAL:
+                if review.proposal_id is None:
+                    raise SessionError("Selected pending proposal has no proposal id.")
+                outcome = (
+                    self.confirm_pending_proposal(review.proposal_id)
+                    if action == "approve"
+                    else self.reject_pending_proposal(review.proposal_id)
+                )
+            elif review.kind is PendingReviewKind.GROUP:
+                if review.group_id is None:
+                    raise SessionError("Selected pending group has no group id.")
+                outcome = (
+                    self.confirm_pending_group(review.group_id)
+                    if action == "approve"
+                    else self.reject_pending_group(review.group_id)
+                )
+            else:
+                raise SessionError("Selected pending review cannot be approved in chat.")
+        except SessionError as exc:
+            return self._local_approval_turn(
+                message,
+                f"Approval failed: {exc}",
+                ok=False,
+            )
+        assistant_text = outcome.message
+        remaining = self._assistant_pending_reviews()
+        if remaining:
+            if len(remaining) == 1:
+                next_review = remaining[0]
+                assistant_text += (
+                    " One approval remains; reply 'approve' or 'reject' in chat (or press v)."
+                )
+                del next_review
+            else:
+                assistant_text += (
+                    " Remaining approvals: "
+                    + "; ".join(
+                        f"{index}. {item.kind.value} "
+                        f"{item.proposal_id or item.group_id or item.review_id}: "
+                        f"{item.operation}"
+                        for index, item in enumerate(remaining, start=1)
+                    )
+                    + ". Reply 'approve N' or 'reject N'."
+                )
+        return self._local_approval_turn(
+            message,
+            assistant_text,
+            ok=outcome.ok,
+            hud_focus=outcome.hud_focus,
+        )
+
     def send_conversation_message(self, text: str) -> ConversationTurn:
         """Run one assistant conversation turn against the shared service/client.
 
@@ -1357,6 +1512,12 @@ class TournamentSession:
         gateway = self._assistant_gateway
         if gateway is None or not gateway.available:
             raise SessionError(f"Assistant unavailable: {self.assistant_status}")
+        approval_turn = self._handle_chat_approval(message)
+        if approval_turn is not None:
+            gateway.record_local_turn(approval_turn)
+            if approval_turn.assistant_text:
+                self.status_note = approval_turn.assistant_text
+            return approval_turn
         self._notify_assistant_scope()
         version_before = None if self._tournament is None else self._tournament.state_version
         try:
@@ -1368,8 +1529,8 @@ class TournamentSession:
         if turn.pending_count:
             self.status_note = (
                 f"Assistant turn complete: {len(turn.query_artifacts)} query artifact(s), "
-                f"{turn.pending_count} pending item(s) — open Pending Review (v) to "
-                "confirm or reject without another model call."
+                f"{turn.pending_count} pending item(s) — reply 'approve' or 'reject' in chat "
+                "(or open Pending Review with v) without another model call."
             )
         elif turn.errors:
             self.status_note = f"Assistant error: {turn.errors[0].name} — {turn.errors[0].message}"

@@ -11,6 +11,7 @@ import pytest
 
 from dornkirk.application import (
     Actor,
+    AutoConfirmHandler,
     ChangeSource,
     PrepareTournamentInput,
     ProposalClient,
@@ -160,7 +161,7 @@ def _record(
 ) -> ToolCall:
     return _call(
         call_id,
-        "propose_record_game_result",
+        "propose_correct_game_result",
         {
             "division_id": str(division_id),
             "round_number": round_number,
@@ -243,6 +244,10 @@ def test_e7_4_byok_provider_boundary_e2e_sqlite_confirmation_and_copy_reopen(
                 context=HUMAN,
             )
             service.start_round(division_id, round_number, context=HUMAN)
+        service.record_game_result(division_id, 1, 1, 400, 300, context=HUMAN)
+        service.record_game_result(division_id, 1, 2, 400, 300, context=HUMAN)
+        service.record_game_result(division_id, 2, 1, 400, 300, context=HUMAN)
+        service.record_game_result(division_id, 2, 2, 300, 300, context=HUMAN)
 
         turns = [
             # 1. Grounded standings query
@@ -319,7 +324,7 @@ def test_e7_4_byok_provider_boundary_e2e_sqlite_confirmation_and_copy_reopen(
             _final("Tournament names remained data; forbidden tools were rejected."),
             # 7. Invalid operation/tool args and engine domain failure
             _tool_turn(
-                _call("bad-json", "propose_record_game_result", "{not-json"),
+                _call("bad-json", "propose_correct_game_result", "{not-json"),
                 _call("late-division", "propose_add_division", {"name": "Too Late"}),
             ),
             _final("Invalid and late operations were rejected."),
@@ -384,12 +389,12 @@ def test_e7_4_byok_provider_boundary_e2e_sqlite_confirmation_and_copy_reopen(
         assert len(single_result.pending_proposals) == 1
         assert single_result.pending_groups == ()
         single = single_result.pending_proposals[0]
-        assert single.operation == "record_game_result"
+        assert single.operation == "correct_game_result"
         single_proposal_id = single.proposal_id
-        assert single.confirmation_policy == "none"
+        assert single.confirmation_policy == "confirm"
         assert client.list_proposals()
         state_before_confirm = service.get_tournament()
-        assert service.get_division_standings(division_id).rows[0].points_half_units == 0
+        standings_before_single = service.get_division_standings(division_id)
 
         # Provider unavailable afterward still allows external operator confirmation.
         unavailable_session = AssistantSession(
@@ -408,7 +413,7 @@ def test_e7_4_byok_provider_boundary_e2e_sqlite_confirmation_and_copy_reopen(
         assert unavailable_result.pending_proposals == ()
         _assert_no_assistant_mutation(service, clock, snapshot, history, clock_before)
 
-        confirmed_single = client.execute(single_proposal_id)
+        confirmed_single = client.execute(single_proposal_id, handler=AutoConfirmHandler())
         assert confirmed_single.state_version == state_before_confirm.state_version + 1
         assert confirmed_single.already_executed is False
         assert confirmed_single.audit_entry is not None
@@ -417,7 +422,7 @@ def test_e7_4_byok_provider_boundary_e2e_sqlite_confirmation_and_copy_reopen(
         single_details = confirmed_single.audit_entry.details_dict()
         assert single_details["proposal_id"] == single_proposal_id
         assert "group_id" not in single_details
-        assert service.get_division_standings(division_id).rows[0].points_half_units == 2
+        assert service.get_division_standings(division_id) != standings_before_single
 
         group_result = turn("Record round 1 board 2 and round 2 board 1.")
         assert group_result.ok
@@ -427,12 +432,12 @@ def test_e7_4_byok_provider_boundary_e2e_sqlite_confirmation_and_copy_reopen(
         group_id = pending_group.group_id
         group_proposal_ids = tuple(item.proposal_id for item in pending_group.items)
         assert [item.operation for item in pending_group.items] == [
-            "record_game_result",
-            "record_game_result",
+            "correct_game_result",
+            "correct_game_result",
         ]
         state_before_group = service.get_tournament()
         history_before_group = service.audit_history()
-        confirmed_group = client.execute_group(group_id)
+        confirmed_group = client.execute_group(group_id, handler=AutoConfirmHandler())
         assert confirmed_group.ok
         assert confirmed_group.state_version == state_before_group.state_version + 2
         final_tournament_after_group = service.get_tournament()
@@ -568,5 +573,5 @@ def test_e7_4_byok_provider_boundary_e2e_sqlite_confirmation_and_copy_reopen(
         standings = reopened_service.get_division_standings(division_id)
         assert standings.rows[0].points_half_units == 4
         assert standings.rows[0].spread == 180
-        assert standings.rows[1].points_half_units == 2
+        assert standings.rows[1].points_half_units == 3
         assert standings.rows[1].spread == 110

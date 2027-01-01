@@ -99,9 +99,13 @@ from dornkirk.assistant.session import (
     build_session_instructions,
 )
 from dornkirk.assistant.tools import (
+    CREATE_ROUND_TOOL,
     FOCUS_HUD_TOOL,
     LIST_DIVISION_CANDIDATES_TOOL,
     LIST_PLAYER_CANDIDATES_TOOL,
+    PAIR_ROUND_TOOL,
+    RECORD_GAME_RESULT_TOOL,
+    RECORD_NO_SHOW_TOOL,
     RESOLVE_DIVISION_TOOL,
     RESOLVE_PLAYER_TOOL,
     START_TOURNAMENT_TOOL,
@@ -161,9 +165,13 @@ def __getattr__(name: str) -> object:
 
 __all__ = [
     "ASSISTANT_SYSTEM_INSTRUCTIONS",
+    "CREATE_ROUND_TOOL",
     "FOCUS_HUD_TOOL",
     "LIST_DIVISION_CANDIDATES_TOOL",
     "LIST_PLAYER_CANDIDATES_TOOL",
+    "PAIR_ROUND_TOOL",
+    "RECORD_GAME_RESULT_TOOL",
+    "RECORD_NO_SHOW_TOOL",
     "RESOLVE_DIVISION_TOOL",
     "RESOLVE_PLAYER_TOOL",
     "START_TOURNAMENT_TOOL",

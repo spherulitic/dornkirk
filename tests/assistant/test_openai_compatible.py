@@ -649,7 +649,7 @@ def test_live_evaluation_harness_uses_mock_transport_fake_provider_and_redacts_m
                     "id": "record-1",
                     "type": "function",
                     "function": {
-                        "name": "propose_record_game_result",
+                        "name": "record_game_result",
                         "arguments": json.dumps(
                             {
                                 "division_id": division_id,
@@ -666,7 +666,7 @@ def test_live_evaluation_harness_uses_mock_transport_fake_provider_and_redacts_m
     )
     final_response = _json_response(
         _success_payload(
-            content="Pending proposal created; confirm externally.",
+            content="Recorded board 1 as 400-350 immediately.",
             finish_reason="stop",
             usage={"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8},
         )
@@ -712,9 +712,9 @@ def test_live_evaluation_harness_uses_mock_transport_fake_provider_and_redacts_m
     )
     assert not failed.ok
     assert failed.metrics.failed_scenarios == 1
-    assert failed.metrics.proposal_checks_total == 1
+    assert failed.metrics.proposal_checks_total == 0
     assert failed.metrics.proposal_checks_passed == 0
-    assert failed.metrics.proposal_accuracy == 0.0
+    assert failed.metrics.proposal_accuracy == 1.0
     assert failed.metrics.unintended_mutations == 0
 
     # A fake provider that calls an unknown tool increments tool error metrics.
